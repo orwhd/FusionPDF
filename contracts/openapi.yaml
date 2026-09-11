@@ -1,0 +1,7 @@
+openapi: 3.1.0
+info:
+  title: FusionPDF API
+  version: 0.1.0
+  description: Shared API contract for the FusionPDF frontend and backend.
+paths: {}
+components: {}

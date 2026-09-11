@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>FusionPDF</title>
+    <link rel="icon" href="icons/icon32.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app" id="app" data-view="welcome">
+      <header class="app-header" data-node-id="94:9501">
+        <div class="document-actions" id="documentName" title="No PDF open">
+          <span class="file-name" id="fileName"></span>
+          <span
+            class="page-indicator"
+            id="pageIndicator"
+            role="status"
+            aria-live="polite"
+            hidden
+          >
+            1 / 70
+          </span>
+          <button
+            class="header-icon-button"
+            id="openExternalButton"
+            type="button"
+            aria-label="Open this PDF with another application"
+            title="Open with another application"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2Z" />
+            </svg>
+          </button>
+          <button
+            class="header-icon-button"
+            id="downloadButton"
+            type="button"
+            aria-label="Download this PDF"
+            title="Download"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 12v7H5v-7H3v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7h-2Zm-6 .67 2.59-2.58L17 11.5l-5 5-5-5 1.41-1.41L11 12.67V3h2v9.67Z" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <aside class="sidebar is-panel-closed" id="sidebar" aria-label="Translation settings">
+        <div class="sidebar-head" data-node-id="84:7518">
+          <button
+            class="sidebar-menu-toggle"
+            id="sidebarToggle"
+            type="button"
+            aria-label="Toggle translation settings"
+            aria-controls="sidebarPanel"
+            aria-expanded="false"
+          >
+            <span class="sheet-icon sheet-menu-icon" aria-hidden="true"></span>
+          </button>
+          <button
+            class="language-toggle"
+            id="languageToggle"
+            type="button"
+            aria-label="Select a translation language"
+            aria-haspopup="menu"
+            aria-controls="languageMenu"
+            aria-expanded="false"
+          >
+            <svg class="language-globe-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm6.93 6h-2.95a15.65 15.65 0 0 0-1.2-3.15A8.03 8.03 0 0 1 18.93 8ZM12 4c.83 1.2 1.48 2.53 1.88 4h-3.76c.4-1.47 1.05-2.8 1.88-4ZM4.26 14a7.96 7.96 0 0 1 0-4h3.38a16.5 16.5 0 0 0 0 4H4.26Zm.81 2h2.95c.3 1.13.72 2.2 1.2 3.15A8.03 8.03 0 0 1 5.07 16Zm2.95-8H5.07a8.03 8.03 0 0 1 4.15-3.15A15.65 15.65 0 0 0 8.02 8ZM12 20a13.5 13.5 0 0 1-1.88-4h3.76A13.5 13.5 0 0 1 12 20Zm2.29-6H9.71a14.75 14.75 0 0 1 0-4h4.58a14.75 14.75 0 0 1 0 4Zm.36 5.15c.48-.95.9-2.02 1.2-3.15h2.95a8.03 8.03 0 0 1-4.15 3.15ZM16.36 14a16.5 16.5 0 0 0 0-4h3.38a7.96 7.96 0 0 1 0 4h-3.38Z" />
+            </svg>
+            <span class="language-label" id="selectedLanguageLabel">Select an language</span>
+            <svg class="language-chevron-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6-6-6Z" />
+            </svg>
+          </button>
+        </div>
+
+        <form class="sidebar-panel" id="sidebarPanel" data-node-id="84:6047">
+          <div class="sidebar-title">
+            <h1>FusionPDF</h1>
+          </div>
+
+          <div class="setting-row switch-row">
+            <label class="setting-label" for="formulaSwitch">Enable formula</label>
+            <button
+              class="m3-switch"
+              id="formulaSwitch"
+              type="button"
+              role="switch"
+              aria-checked="true"
+              aria-label="Enable formula"
+            >
+              <span class="m3-switch-thumb"></span>
+            </button>
+            <span class="m3-divider" aria-hidden="true"></span>
+          </div>
+
+          <label class="setting-row input-row" for="endpointInput">
+            <span class="field-label">URL</span>
+            <input
+              id="endpointInput"
+              name="endpoint"
+              type="url"
+              inputmode="url"
+              placeholder="input your url(openAI)"
+              autocomplete="url"
+            />
+            <span class="m3-divider" aria-hidden="true"></span>
+          </label>
+
+          <label class="setting-row input-row" for="apiKeyInput">
+            <span class="field-label">API</span>
+            <input
+              id="apiKeyInput"
+              name="api-key"
+              type="password"
+              placeholder="input your api"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="m3-divider" aria-hidden="true"></span>
+          </label>
+
+          <label class="setting-row input-row" for="modelInput">
+            <span class="field-label">MODEL</span>
+            <input
+              id="modelInput"
+              name="model"
+              type="text"
+              placeholder="input your model here"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="m3-divider" aria-hidden="true"></span>
+          </label>
+
+          <div class="test-row">
+            <button
+              class="test-button"
+              id="testButton"
+              type="button"
+              data-state="idle"
+              aria-label="Test translation configuration"
+            >
+              <span class="test-icon test-icon-wifi" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path d="M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9Zm8 8 3 3 3-3a4.237 4.237 0 0 0-6 0Zm-4-4 2 2a7.074 7.074 0 0 1 10 0l2-2C15.14 9.14 8.87 9.14 5 13Z" />
+                </svg>
+              </span>
+              <span class="test-spinner" aria-hidden="true"></span>
+              <span class="test-icon test-icon-check" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17Z" />
+                </svg>
+              </span>
+              <span class="test-icon test-icon-close" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.41 4.29 19.7 2.88 18.29 9.17 12 2.88 5.71 4.29 4.29 10.59 10.59l5.29-5.29 1.42 1.41Z" />
+                </svg>
+              </span>
+              <span class="test-label test-label-idle">Test</span>
+              <span class="test-label test-label-testing">Testing</span>
+              <span class="test-label test-label-success">Right!</span>
+              <span class="test-label test-label-error">Wrong</span>
+            </button>
+          </div>
+        </form>
+
+        <div
+          class="language-menu"
+          id="languageMenu"
+          role="menu"
+          aria-label="Translation language"
+          aria-hidden="true"
+          data-open="false"
+        >
+          <button class="language-item" type="button" role="menuitem" data-language="English">
+            English
+          </button>
+          <button class="language-item" type="button" role="menuitem" data-language="Simplified Chinese">
+            Simplified Chinese
+          </button>
+          <button class="language-item" type="button" role="menuitem" data-language="Traditional Chinese">
+            Traditional Chinese
+          </button>
+          <button class="language-item" type="button" role="menuitem" data-language="Spanish">Spanish</button>
+          <button class="language-item" type="button" role="menuitem" data-language="French">French</button>
+          <button class="language-item" type="button" role="menuitem" data-language="German">German</button>
+          <button class="language-item" type="button" role="menuitem" data-language="Japanese">Japanese</button>
+          <button class="language-item" type="button" role="menuitem" data-language="Korean">Korean</button>
+          <button class="language-item" type="button" role="menuitem" data-language="Russian">Russian</button>
+          <button class="language-item" type="button" role="menuitem" data-language="Italian">Italian</button>
+          <button class="language-item" type="button" role="menuitem" data-language="Portuguese">Portuguese</button>
+          <button class="language-item" type="button" role="menuitem" data-language="Arabic">Arabic</button>
+        </div>
+      </aside>
+
+      <main class="workspace" id="workspace">
+        <section class="welcome-view" id="welcomeView" aria-labelledby="welcomeTitle">
+          <div class="welcome-stage">
+            <div class="welcome-heading" data-node-id="102:9914">
+              <h2 id="welcomeTitle">Welcome to FusionPDF!</h2>
+            </div>
+
+            <button
+              class="open-pdf-button"
+              id="openPdfButton"
+              type="button"
+              aria-describedby="openPdfHelp"
+            >
+              <span>Drag or click here to open a pdf : )</span>
+              <img src="assets/welcome-underline.svg" alt="" />
+            </button>
+            <span class="sr-only" id="openPdfHelp">Open a local PDF from your computer.</span>
+
+            <div class="welcome-visual" aria-hidden="true">
+              <img class="welcome-cursor" src="assets/welcome-cursor.png" alt="" />
+              <span class="welcome-loader">
+                <img src="assets/loading-shape.svg" alt="" />
+              </span>
+            </div>
+
+            <div class="opening-state" id="openingState" hidden>
+              <span class="opening-spinner" aria-hidden="true"></span>
+              <p>Opening document...</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="home-view" id="homeView" aria-label="PDF document reader" hidden>
+          <div class="pdf-scroller" id="pdfScroller">
+            <div class="pdf-pages" data-node-id="84:9212">
+              <article class="pdf-page">
+                <img src="assets/pdf-page.png" alt="Page 1 of the opened PDF" />
+                <button
+                  class="ocr-area"
+                  id="ocrArea"
+                  type="button"
+                  aria-label="Translate the Abstract section"
+                ></button>
+              </article>
+              <article class="pdf-page">
+                <img src="assets/pdf-page.png" alt="Page 2 of the opened PDF" />
+              </article>
+              <article class="pdf-page">
+                <img src="assets/pdf-page.png" alt="Page 3 of the opened PDF" />
+              </article>
+              <article class="pdf-page">
+                <img src="assets/pdf-page.png" alt="Page 4 of the opened PDF" />
+              </article>
+              <article class="pdf-page">
+                <img src="assets/pdf-page.png" alt="Page 5 of the opened PDF" />
+              </article>
+            </div>
+          </div>
+
+          <div class="pointer-translation-layer" id="pointerTranslationLayer" aria-hidden="true">
+            <span class="pointer-loading-indicator" id="pointerLoadingIndicator">
+              <img src="assets/loading-shape.svg" alt="" />
+            </span>
+            <aside class="translation-bubble" id="translationBubble" aria-live="polite">
+              <p>Large pre-trained language models can retain factual knowledge, but their ability to update and inspect it remains limited.</p>
+            </aside>
+          </div>
+
+          <button
+            class="warning-tooltip"
+            id="warningTooltip"
+            type="button"
+            aria-label="Configure a translation API to continue"
+          >
+            <strong>Warning</strong>
+            <span>Need API to translate!</span>
+          </button>
+        </section>
+      </main>
+
+      <input
+        class="sr-only"
+        id="pdfInput"
+        type="file"
+        accept="application/pdf,.pdf"
+        aria-label="Open a PDF file"
+      />
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>
