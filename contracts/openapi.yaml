@@ -2,6 +2,434 @@ openapi: 3.1.0
 info:
   title: FusionPDF API
   version: 0.1.0
-  description: Shared API contract for the FusionPDF frontend and backend.
-paths: {}
-components: {}
+  description: |
+    Minimal backend contract for PDF upload, paragraph text-block location,
+    and image-based translation. Formula, table, chart, and full-document
+    analysis endpoints are intentionally out of scope.
+servers:
+  - url: http://127.0.0.1:8000
+    description: Local development
+tags:
+  - name: system
+  - name: documents
+  - name: translations
+  - name: providers
+paths:
+  /api/v1/health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: Check backend health and server-side provider configuration
+      responses:
+        '200':
+          description: Backend is running
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /api/v1/documents:
+    post:
+      tags: [documents]
+      operationId: uploadDocument
+      summary: Upload a PDF and create a temporary document session
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: PDF uploaded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+        '413':
+          $ref: '#/components/responses/FileTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedFile'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/documents/{document_id}/text-blocks:
+    post:
+      tags: [documents]
+      operationId: locateTextBlocks
+      summary: Locate paragraph text blocks on selected PDF pages
+      description: |
+        Runs PaddleOCR PP-DocLayout_plus-L and retains only detections whose
+        label is text. The crop images stay on the server and are used later
+        by the translation endpoint.
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LayoutRequest'
+      responses:
+        '200':
+          description: Text blocks located
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LayoutResponse'
+        '404':
+          $ref: '#/components/responses/DocumentNotFound'
+        '422':
+          $ref: '#/components/responses/InvalidPage'
+        '502':
+          $ref: '#/components/responses/LayoutFailed'
+        '503':
+          $ref: '#/components/responses/LayoutModelUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/documents/{document_id}/translations:
+    post:
+      tags: [translations]
+      operationId: translateTextBlocks
+      summary: Translate selected paragraph text blocks with a vision model
+      description: |
+        Reads the server-side crop for every block and sends it to an
+        OpenAI-compatible chat completions endpoint as an image_url data URL.
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranslationRequest'
+      responses:
+        '200':
+          description: Blocks translated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TranslationResponse'
+        '400':
+          $ref: '#/components/responses/ProviderNotConfigured'
+        '404':
+          $ref: '#/components/responses/BlockOrDocumentNotFound'
+        '410':
+          $ref: '#/components/responses/DocumentExpired'
+        '502':
+          $ref: '#/components/responses/ProviderRequestFailed'
+        '504':
+          $ref: '#/components/responses/ProviderTimeout'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/providers/test:
+    post:
+      tags: [providers]
+      operationId: testProvider
+      summary: Test an OpenAI-compatible translation provider
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderTestRequest'
+      responses:
+        '200':
+          description: Provider responded successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderTestResponse'
+        '400':
+          $ref: '#/components/responses/ProviderNotConfigured'
+        '502':
+          $ref: '#/components/responses/ProviderRequestFailed'
+        '504':
+          $ref: '#/components/responses/ProviderTimeout'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  parameters:
+    DocumentId:
+      name: document_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, version, layout_backend, translation_configured]
+      properties:
+        status:
+          type: string
+          const: ok
+        version:
+          type: string
+          example: 0.1.0
+        layout_backend:
+          type: string
+          const: paddleocr
+        translation_configured:
+          type: boolean
+          description: True when server-side LLM_BASE_URL, LLM_API_KEY, and LLM_MODEL are all set.
+    DocumentResponse:
+      type: object
+      required:
+        [document_id, filename, page_count, size_bytes, created_at, expires_at]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+        page_count:
+          type: integer
+          minimum: 1
+        size_bytes:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    LayoutRequest:
+      type: object
+      required: [pages]
+      properties:
+        pages:
+          type: array
+          minItems: 1
+          maxItems: 20
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 1
+          description: One-based page numbers. Each call replaces stored blocks for the supplied pages.
+    LayoutResponse:
+      type: object
+      required: [document_id, page_count, blocks]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        page_count:
+          type: integer
+          minimum: 1
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/TextBlock'
+    TextBlock:
+      type: object
+      required: [block_id, page, label, bbox, confidence]
+      properties:
+        block_id:
+          type: string
+          format: uuid
+        page:
+          type: integer
+          minimum: 1
+          description: One-based PDF page number.
+        label:
+          type: string
+          const: text
+        bbox:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items:
+            type: number
+          description: '[x0, y0, x1, y1] in PDF points with a top-left origin.'
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+    ProviderConfig:
+      type: object
+      description: Optional per-request override. Missing values fall back to server environment settings.
+      properties:
+        base_url:
+          type: string
+          format: uri
+          example: https://api.openai.com/v1
+        api_key:
+          type: string
+          writeOnly: true
+          example: sk-...
+        model:
+          type: string
+          example: gpt-4o-mini
+        timeout_seconds:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 600
+    TranslationRequest:
+      type: object
+      required: [block_ids, target_language]
+      properties:
+        block_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        target_language:
+          type: string
+          minLength: 1
+          maxLength: 128
+          example: Simplified Chinese
+        source_language:
+          type: string
+          minLength: 1
+          maxLength: 128
+          default: auto
+        provider:
+          $ref: '#/components/schemas/ProviderConfig'
+    TranslationItem:
+      type: object
+      required: [block_id, text]
+      properties:
+        block_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+    TranslationResponse:
+      type: object
+      required: [document_id, target_language, translations]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        target_language:
+          type: string
+        translations:
+          type: array
+          items:
+            $ref: '#/components/schemas/TranslationItem'
+    ProviderTestRequest:
+      type: object
+      properties:
+        provider:
+          $ref: '#/components/schemas/ProviderConfig'
+    ProviderTestResponse:
+      type: object
+      required: [ok, model, message]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        model:
+          type: string
+        message:
+          type: string
+          example: OK
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - invalid_request
+                - unsupported_file
+                - file_too_large
+                - document_not_found
+                - document_expired
+                - invalid_page
+                - block_not_found
+                - layout_model_unavailable
+                - layout_failed
+                - provider_not_configured
+                - provider_timeout
+                - provider_request_failed
+                - internal_error
+            message:
+              type: string
+            details: {}
+  responses:
+    UnsupportedFile:
+      description: Uploaded file is not a valid PDF
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    FileTooLarge:
+      description: Uploaded PDF exceeds the configured size limit
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DocumentNotFound:
+      description: Document session does not exist
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BlockOrDocumentNotFound:
+      description: Document or one or more requested blocks do not exist
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DocumentExpired:
+      description: Server-side crop is no longer available
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InvalidPage:
+      description: One or more page numbers are outside the PDF
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LayoutModelUnavailable:
+      description: Paddle layout model could not be initialized
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    LayoutFailed:
+      description: Paddle layout inference failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ProviderNotConfigured:
+      description: Provider URL, API key, or model is missing
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ProviderTimeout:
+      description: Provider request timed out
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ProviderRequestFailed:
+      description: Provider request failed or returned invalid data
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
