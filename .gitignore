@@ -5,6 +5,11 @@ node_modules/
 dist/
 build/
 coverage/
+.venv/
+__pycache__/
+.pytest_cache/
+.coverage
+htmlcov/
 
 # Local environment and secrets
 .env

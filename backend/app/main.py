@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
+from typing import Optional
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.api import router as api_router
+from app.config import Settings
+from app.errors import ApiError, ErrorCode
+from app.services import Services
+from app.services.cleanup import cleanup_loop
+from app.services.documents import DocumentStore
+from app.services.layout import PaddleLayoutService
+from app.services.translation import TranslationService
+
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+async def _api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content=exc.payload())
+
+
+async def _unexpected_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled backend error")
+    error = ApiError(ErrorCode.INTERNAL_ERROR, "An unexpected internal error occurred.")
+    return JSONResponse(status_code=error.status_code, content=error.payload())
+
+
+def create_app(
+    settings: Optional[Settings] = None,
+    layout_service: Optional[PaddleLayoutService] = None,
+    translation_service: Optional[TranslationService] = None,
+) -> FastAPI:
+    app_settings = settings or Settings.from_env()
+    documents = DocumentStore(app_settings)
+    services = Services(
+        documents=documents,
+        layout=layout_service or PaddleLayoutService(app_settings),
+        translation=translation_service or TranslationService(app_settings, documents),
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        stop_event = asyncio.Event()
+        cleanup_task = asyncio.create_task(
+            cleanup_loop(
+                documents,
+                app_settings.cleanup_interval_seconds,
+                stop_event,
+            )
+        )
+        try:
+            yield
+        finally:
+            stop_event.set()
+            cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup_task
+
+    app = FastAPI(
+        title=app_settings.app_name,
+        version=app_settings.app_version,
+        description="Backend for PDF upload, text-block location, and paragraph translation.",
+        lifespan=lifespan,
+    )
+    app.state.services = services
+    app.add_exception_handler(ApiError, _api_error_handler)
+    app.add_exception_handler(Exception, _unexpected_error_handler)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(app_settings.cors_origins),
+        allow_origin_regex=app_settings.cors_origin_regex,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type"],
+    )
+    app.include_router(api_router, prefix="/api/v1")
+
+    @app.get("/", include_in_schema=False)
+    async def root() -> dict[str, str]:
+        return {
+            "name": app_settings.app_name,
+            "version": app_settings.app_version,
+            "docs": "/docs",
+        }
+
+    return app
+
+
+app = create_app()

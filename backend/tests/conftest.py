@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Optional, Sequence
+
+import fitz
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from app.schemas import ProviderConfig, TranslationItem
+from app.services.layout import LayoutBlock
+
+
+class FakeLayoutService:
+    def analyze(
+        self,
+        document_id: str,
+        pdf_path: Path,
+        page_numbers: Sequence[int],
+        output_dir: Path,
+    ) -> List[LayoutBlock]:
+        blocks = []
+        for page_number in page_numbers:
+            crop_name = f"block-{page_number}.png"
+            (output_dir / crop_name).write_bytes(b"png")
+            blocks.append(
+                LayoutBlock(
+                    block_id=f"00000000-0000-4000-8000-{page_number:012d}",
+                    page=page_number,
+                    label="text",
+                    bbox=(20.0, 30.0, 200.0, 80.0),
+                    confidence=0.99,
+                    crop_filename=crop_name,
+                )
+            )
+        return blocks
+
+
+class FakeTranslationService:
+    async def translate_blocks(
+        self,
+        document_id: str,
+        block_ids: List[str],
+        target_language: str,
+        source_language: str,
+        provider_override: Optional[ProviderConfig],
+    ) -> List[TranslationItem]:
+        return [
+            TranslationItem(block_id=block_id, text=f"{target_language}: translated")
+            for block_id in block_ids
+        ]
+
+    async def test_provider(
+        self, provider_override: Optional[ProviderConfig]
+    ) -> tuple[str, str]:
+        return (provider_override.model if provider_override else "test-model", "OK")
+
+
+@pytest.fixture
+def pdf_bytes() -> bytes:
+    document = fitz.open()
+    page = document.new_page(width=300, height=300)
+    page.insert_text((24, 48), "FusionPDF test paragraph")
+    try:
+        return document.tobytes()
+    finally:
+        document.close()
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> TestClient:
+    settings = Settings.from_env(
+        {
+            "BACKEND_DATA_DIR": str(tmp_path / "data"),
+            "LLM_BASE_URL": "",
+            "LLM_API_KEY": "",
+            "LLM_MODEL": "",
+        }
+    )
+    app = create_app(
+        settings=settings,
+        layout_service=FakeLayoutService(),
+        translation_service=FakeTranslationService(),
+    )
+    with TestClient(app) as test_client:
+        yield test_client
