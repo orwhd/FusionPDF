@@ -681,6 +681,34 @@ input:focus-visible,
   animation: spin 720ms linear infinite;
 }
 
+.welcome-error {
+  position: absolute;
+  top: 558px;
+  left: clamp(24px, calc((100vw - 896px) / 2), 272px);
+  display: flex;
+  flex-direction: column;
+  width: min(715px, calc(100vw - 48px));
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--error) 12%, var(--surface));
+  color: var(--error);
+}
+
+.welcome-error[hidden] {
+  display: none;
+}
+
+.welcome-error strong {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.welcome-error span {
+  font-size: 14px;
+  line-height: 20px;
+}
+
 .home-view[hidden] {
   display: none;
 }
@@ -708,6 +736,28 @@ input:focus-visible,
   background: #d9d9d9;
 }
 
+.pdf-page.is-document-page {
+  height: auto;
+}
+
+.pdf-page.is-document-page:not(.is-rendered)::before {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border: 3px solid color-mix(in srgb, var(--primary) 24%, transparent);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  content: "";
+  animation: spin 720ms linear infinite;
+}
+
+.pdf-page.is-rendered {
+  background: #fff;
+}
+
 .pdf-page img {
   display: block;
   width: 100%;
@@ -715,6 +765,59 @@ input:focus-visible,
   object-fit: cover;
   -webkit-user-select: none;
   user-select: none;
+}
+
+.pdf-canvas-layer,
+.pdf-block-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.pdf-canvas-layer {
+  overflow: hidden;
+}
+
+.pdf-canvas-layer canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pdf-block-layer {
+  z-index: 2;
+}
+
+.page-layout-status {
+  position: absolute;
+  z-index: 4;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 32px);
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--surface-container);
+  box-shadow: var(--shadow-1);
+  color: var(--on-surface-variant);
+  font-size: 14px;
+  line-height: 20px;
+  transform: translate(-50%, -50%);
+}
+
+.page-layout-status[hidden] {
+  display: none;
+}
+
+.page-layout-status button {
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .ocr-area {

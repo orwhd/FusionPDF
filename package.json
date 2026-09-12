@@ -2,8 +2,13 @@
   "name": "fusion-pdf-extension-ui",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "Figma-matched Chrome extension UI for FusionPDF.",
   "scripts": {
-    "dev": "python3 -m http.server 4173"
+    "dev": "python3 -m http.server 4173",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^4.10.38"
   }
 }

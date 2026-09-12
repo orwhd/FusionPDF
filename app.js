@@ -1,3 +1,7 @@
+import { api, errorMessageFor, isDocumentSessionError } from "./api.js";
+import { getPageMetrics, loadPdf, renderPage } from "./pdf-renderer.js";
+import { createSingleFlight } from "./single-flight.js";
+
 const app = document.querySelector("#app");
 const sidebar = document.querySelector("#sidebar");
 const sidebarToggle = document.querySelector("#sidebarToggle");
@@ -14,28 +18,56 @@ const downloadButton = document.querySelector("#downloadButton");
 const welcomeView = document.querySelector("#welcomeView");
 const homeView = document.querySelector("#homeView");
 const openingState = document.querySelector("#openingState");
+const openingMessage = document.querySelector("#openingMessage");
+const welcomeError = document.querySelector("#welcomeError");
+const welcomeErrorTitle = document.querySelector("#welcomeErrorTitle");
+const welcomeErrorMessage = document.querySelector("#welcomeErrorMessage");
 const warningTooltip = document.querySelector("#warningTooltip");
+const noticeTitle = document.querySelector("#noticeTitle");
+const noticeMessage = document.querySelector("#noticeMessage");
+const endpointInput = document.querySelector("#endpointInput");
 const apiKeyInput = document.querySelector("#apiKeyInput");
+const modelInput = document.querySelector("#modelInput");
 const testButton = document.querySelector("#testButton");
 const formulaSwitch = document.querySelector("#formulaSwitch");
-const ocrArea = document.querySelector("#ocrArea");
 const pointerTranslationLayer = document.querySelector("#pointerTranslationLayer");
 const pointerLoadingIndicator = document.querySelector("#pointerLoadingIndicator");
 const translationBubble = document.querySelector("#translationBubble");
+const translationBubbleText = translationBubble.querySelector("p");
 const pdfScroller = document.querySelector("#pdfScroller");
 const pdfPages = document.querySelector(".pdf-pages");
 const settingsForm = document.querySelector("#sidebarPanel");
 
 const allowedPdfTypes = new Set(["application/pdf"]);
-const READER_PAGE_COUNT = 70;
+const DEMO_PAGE_COUNT = 70;
+const PDF_PAGE_WIDTH = 596;
 const PDF_PAGE_STEP = 788;
 const MIN_PDF_ZOOM = 0.5;
 const MAX_PDF_ZOOM = 2.5;
+
 let currentFile = null;
+let currentDocument = null;
+let pdfDocument = null;
+let uploadController = null;
+let pageObserver = null;
+let pageViews = new Map();
+let selectedLanguage = null;
 let pdfZoom = 1;
 let testTimer;
 let ocrTimer;
 let pointerPosition = { x: 0, y: 0 };
+let activeOcrArea = null;
+let translationController = null;
+let backendHealth = null;
+const translationRequests = createSingleFlight();
+
+function delay(milliseconds) {
+  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
+function clamp(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
 
 function setSidebarCollapsed(collapsed) {
   sidebar.classList.toggle("is-panel-closed", collapsed);
@@ -48,37 +80,29 @@ function setLanguageMenuOpen(open) {
   if (open) {
     setSidebarCollapsed(true);
   }
+
   languageMenu.dataset.open = String(open);
   languageMenu.setAttribute("aria-hidden", String(!open));
   languageMenu.inert = !open;
   languageToggle.setAttribute("aria-expanded", String(open));
+
   if (open) {
     window.requestAnimationFrame(() => {
-      const activeItem = languageMenu.querySelector("[aria-current='true']") ?? languageMenu.querySelector(".language-item");
+      const activeItem =
+        languageMenu.querySelector("[aria-current='true']") ??
+        languageMenu.querySelector(".language-item");
       activeItem?.focus();
     });
   }
 }
 
-function selectLanguage(button) {
-  languageMenu.querySelectorAll(".language-item").forEach((item) => {
-    item.removeAttribute("aria-current");
-  });
-  button.setAttribute("aria-current", "true");
-  setSelectedLanguage(button.dataset.language, true);
-  setLanguageMenuOpen(false);
-  languageToggle.focus();
-}
-
 function setSelectedLanguage(language, persist) {
+  selectedLanguage = language;
   selectedLanguageLabel.textContent = language;
   languageToggle.setAttribute("aria-label", `Translation language: ${language}`);
+
   languageMenu.querySelectorAll(".language-item").forEach((item) => {
-    if (item.dataset.language === language) {
-      item.setAttribute("aria-current", "true");
-    } else {
-      item.removeAttribute("aria-current");
-    }
+    item.toggleAttribute("aria-current", item.dataset.language === language);
   });
 
   if (persist) {
@@ -93,7 +117,9 @@ function setSelectedLanguage(language, persist) {
 function restoreSelectedLanguage() {
   try {
     const storedLanguage = window.localStorage.getItem("fusionpdf.language");
-    const language = storedLanguage === "Chinese (Simplified)" ? "Simplified Chinese" : storedLanguage;
+    const language =
+      storedLanguage === "Chinese (Simplified)" ? "Simplified Chinese" : storedLanguage;
+
     if (language) {
       setSelectedLanguage(language, false);
       window.localStorage.setItem("fusionpdf.language", language);
@@ -103,44 +129,423 @@ function restoreSelectedLanguage() {
   }
 }
 
-function showHome(file) {
-  const safeName = file?.name || "name_of_file.pdf";
-  currentFile = file instanceof File ? file : null;
-  fileName.textContent = safeName;
-  documentName.title = safeName;
-  openingState.hidden = true;
+function selectLanguage(button) {
+  setSelectedLanguage(button.dataset.language, true);
+  setLanguageMenuOpen(false);
+  if (warningTooltip.dataset.code === "invalid_request") {
+    clearNotice();
+  }
+  languageToggle.focus();
+}
+
+function showWelcomeError(title, message) {
+  welcomeErrorTitle.textContent = title;
+  welcomeErrorMessage.textContent = message;
+  welcomeError.hidden = false;
+}
+
+function clearWelcomeError() {
+  welcomeError.hidden = true;
+  welcomeErrorTitle.textContent = "";
+  welcomeErrorMessage.textContent = "";
+}
+
+function showNotice(title, message, code = "notice") {
+  noticeTitle.textContent = title;
+  noticeMessage.textContent = message;
+  warningTooltip.dataset.code = code;
+  warningTooltip.hidden = false;
+}
+
+function clearNotice() {
+  warningTooltip.dataset.code = "";
+  warningTooltip.hidden = true;
+}
+
+function setOpeningState(message) {
+  if (!message) {
+    openingState.hidden = true;
+    openPdfButton.hidden = false;
+    return;
+  }
+
+  openingMessage.textContent = message;
+  openingState.hidden = false;
+  openPdfButton.hidden = true;
+}
+
+function getPageCount() {
+  return currentDocument?.page_count || DEMO_PAGE_COUNT;
+}
+
+function buildProviderOverride() {
+  const baseUrl = endpointInput.value.trim();
+  const apiKey = apiKeyInput.value.trim();
+  const model = modelInput.value.trim();
+
+  if (!baseUrl && !apiKey && !model) {
+    return null;
+  }
+
+  return {
+    ...(baseUrl ? { base_url: baseUrl } : {}),
+    ...(apiKey ? { api_key: apiKey } : {}),
+    ...(model ? { model } : {}),
+  };
+}
+
+function showHome() {
+  if (!currentDocument) {
+    return;
+  }
+
+  fileName.textContent = currentDocument.filename;
+  documentName.title = currentDocument.filename;
   welcomeView.hidden = true;
   homeView.hidden = false;
   pageIndicator.hidden = false;
   openExternalButton.hidden = false;
   downloadButton.hidden = false;
-  openExternalButton.disabled = false;
-  downloadButton.disabled = false;
+  openingState.hidden = true;
   app.dataset.view = "home";
   setOcrState("");
   resetPdfZoom();
   updatePageIndicator();
+  clearWelcomeError();
 }
 
-function openPdf(file) {
+function showWelcome({ title, message } = {}) {
+  app.dataset.view = "welcome";
+  welcomeView.hidden = false;
+  homeView.hidden = true;
+  fileName.textContent = "";
+  documentName.title = "No PDF open";
+  pageIndicator.hidden = true;
+  openExternalButton.hidden = true;
+  downloadButton.hidden = true;
+  setOpeningState("");
+  setOcrState("");
+  clearNotice();
+
+  if (title && message) {
+    showWelcomeError(title, message);
+  }
+}
+
+function resetDocumentSession() {
+  pageObserver?.disconnect();
+  pageObserver = null;
+  pageViews.clear();
+  activeOcrArea = null;
+  translationController?.abort();
+  translationController = null;
+
+  if (pdfDocument) {
+    void pdfDocument.destroy();
+  }
+
+  pdfDocument = null;
+  currentDocument = null;
+  currentFile = null;
+}
+
+function noticeTitleFor(error) {
+  const titles = {
+    provider_not_configured: "Translation API required",
+    provider_timeout: "Translation timed out",
+    provider_request_failed: "Translation failed",
+    invalid_page: "Page unavailable",
+    block_not_found: "Text block unavailable",
+    layout_model_unavailable: "Layout model unavailable",
+    layout_failed: "Layout failed",
+    backend_unreachable: "Backend unavailable",
+    internal_error: "Unexpected error",
+  };
+  return titles[error?.code] || "Warning";
+}
+
+function handleApiError(error, { context = "general" } = {}) {
+  if (error?.code === "request_aborted") {
+    return;
+  }
+
+  const message = errorMessageFor(error);
+
+  if (isDocumentSessionError(error)) {
+    resetDocumentSession();
+    showWelcome({
+      title: "Document expired",
+      message: "The server session expired. Open the PDF again to continue.",
+    });
+    return;
+  }
+
+  if (context === "upload") {
+    setOpeningState("");
+    showWelcomeError("Could not open PDF", message);
+    return;
+  }
+
+  showNotice(noticeTitleFor(error), message, error?.code || "notice");
+
+  if (error?.code === "provider_not_configured") {
+    setSidebarCollapsed(false);
+    apiKeyInput.focus();
+  }
+}
+
+async function refreshHealth() {
+  if (!currentDocument?.document_id) {
+    return;
+  }
+
+  try {
+    backendHealth = await api.getHealth();
+    const providerOverride = buildProviderOverride();
+    if (!backendHealth.translation_configured && !providerOverride) {
+      showNotice(
+        "Warning",
+        "Configure a translation API to continue.",
+        "provider_not_configured",
+      );
+    } else {
+      clearNotice();
+    }
+  } catch (error) {
+    handleApiError(error);
+  }
+}
+
+function createPageView(pageNumber, metrics) {
+  const pageElement = document.createElement("article");
+  pageElement.className = "pdf-page is-document-page";
+  pageElement.dataset.pageNumber = String(pageNumber);
+  pageElement.style.aspectRatio = `${metrics.width} / ${metrics.height}`;
+  pageElement.setAttribute("aria-label", `PDF page ${pageNumber}`);
+
+  const canvasLayer = document.createElement("div");
+  canvasLayer.className = "pdf-canvas-layer";
+
+  const blockLayer = document.createElement("div");
+  blockLayer.className = "pdf-block-layer";
+
+  const statusElement = document.createElement("div");
+  statusElement.className = "page-layout-status";
+  statusElement.hidden = true;
+  const statusText = document.createElement("span");
+  const retryButton = document.createElement("button");
+  retryButton.type = "button";
+  retryButton.textContent = "Retry";
+  retryButton.hidden = true;
+  statusElement.append(statusText, retryButton);
+  pageElement.append(canvasLayer, blockLayer, statusElement);
+
+  const view = {
+    pageNumber,
+    element: pageElement,
+    canvasLayer,
+    blockLayer,
+    statusElement,
+    statusText,
+    retryButton,
+    pdfWidth: metrics.width,
+    pdfHeight: metrics.height,
+    rendered: false,
+    renderPromise: null,
+    layoutState: "idle",
+    layoutPromise: null,
+    blocks: [],
+  };
+
+  retryButton.addEventListener("click", () => {
+    view.layoutState = "idle";
+    view.layoutPromise = null;
+    view.statusElement.hidden = true;
+    void ensurePageLayout(view);
+  });
+
+  return view;
+}
+
+async function ensurePageRendered(view) {
+  if (view.rendered) {
+    return;
+  }
+
+  if (view.renderPromise) {
+    return view.renderPromise;
+  }
+
+  view.renderPromise = (async () => {
+    try {
+      const result = await renderPage(
+        pdfDocument,
+        view.pageNumber,
+        view.element.clientWidth || PDF_PAGE_WIDTH,
+      );
+      view.canvasLayer.replaceChildren(result.canvas);
+      view.pdfWidth = result.pdfWidth;
+      view.pdfHeight = result.pdfHeight;
+      view.element.style.aspectRatio = `${result.pdfWidth} / ${result.pdfHeight}`;
+      view.element.classList.add("is-rendered");
+      view.rendered = true;
+      if (view.blocks.length) {
+        renderTextBlocks(view, view.blocks);
+      }
+    } catch (error) {
+      view.statusText.textContent = "This page could not be rendered.";
+      view.retryButton.hidden = true;
+      view.statusElement.hidden = false;
+      showNotice("PDF render failed", error instanceof Error ? error.message : String(error));
+    }
+  })();
+
+  return view.renderPromise;
+}
+
+function renderTextBlocks(view, blocks) {
+  view.blocks = blocks;
+  view.blockLayer.replaceChildren();
+
+  for (const block of blocks) {
+    if (block.page !== view.pageNumber) {
+      continue;
+    }
+
+    const [x0, y0, x1, y1] = block.bbox;
+    const left = clamp((Math.min(x0, x1) / view.pdfWidth) * 100, 0, 100);
+    const top = clamp((Math.min(y0, y1) / view.pdfHeight) * 100, 0, 100);
+    const right = clamp((Math.max(x0, x1) / view.pdfWidth) * 100, left, 100);
+    const bottom = clamp((Math.max(y0, y1) / view.pdfHeight) * 100, top, 100);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ocr-area";
+    button.dataset.blockId = block.block_id;
+    button.dataset.pageNumber = String(block.page);
+    button.style.left = `${left}%`;
+    button.style.top = `${top}%`;
+    button.style.width = `${Math.max(right - left, 1)}%`;
+    button.style.height = `${Math.max(bottom - top, 1)}%`;
+    button.setAttribute("aria-label", `Translate paragraph on page ${block.page}`);
+    view.blockLayer.append(button);
+  }
+}
+
+async function ensurePageLayout(view) {
+  if (!currentDocument?.document_id || view.layoutState === "ready") {
+    return;
+  }
+
+  if (view.layoutPromise) {
+    return view.layoutPromise;
+  }
+
+  view.layoutState = "loading";
+  view.layoutPromise = (async () => {
+    try {
+      const response = await api.locateTextBlocks(
+        currentDocument.document_id,
+        [view.pageNumber],
+      );
+      renderTextBlocks(view, response.blocks);
+      view.layoutState = "ready";
+      view.statusElement.hidden = true;
+    } catch (error) {
+      view.layoutState = "error";
+      view.statusText.textContent = errorMessageFor(error);
+      view.retryButton.hidden = false;
+      view.statusElement.hidden = false;
+      handleApiError(error);
+    }
+  })();
+
+  return view.layoutPromise;
+}
+
+async function initializePdfPages() {
+  if (!pdfDocument || !currentDocument) {
+    return;
+  }
+
+  pageObserver?.disconnect();
+  pageViews.clear();
+  pdfPages.replaceChildren();
+
+  const firstMetrics = await getPageMetrics(pdfDocument, 1);
+
+  for (let pageNumber = 1; pageNumber <= currentDocument.page_count; pageNumber += 1) {
+    const view = createPageView(pageNumber, firstMetrics);
+    pageViews.set(pageNumber, view);
+    pdfPages.append(view.element);
+  }
+
+  pageObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) {
+          continue;
+        }
+
+        const pageNumber = Number(entry.target.dataset.pageNumber);
+        const view = pageViews.get(pageNumber);
+        if (!view) {
+          continue;
+        }
+
+        void ensurePageRendered(view).then(() => ensurePageLayout(view));
+      }
+    },
+    {
+      root: pdfScroller,
+      rootMargin: "700px 0px",
+      threshold: 0.01,
+    },
+  );
+
+  for (const view of pageViews.values()) {
+    pageObserver.observe(view.element);
+  }
+}
+
+async function openPdf(file) {
   if (!file) {
     return;
   }
 
+  clearWelcomeError();
+
   const isPdf = allowedPdfTypes.has(file.type) || file.name.toLowerCase().endsWith(".pdf");
   if (!isPdf) {
-    openPdfButton.hidden = false;
-    fileName.textContent = "Choose a PDF file";
-    openPdfButton.setAttribute("aria-invalid", "true");
+    showWelcomeError("Choose a PDF file", "Only unencrypted PDF files are supported.");
     return;
   }
 
-  openPdfButton.removeAttribute("aria-invalid");
-  openPdfButton.hidden = true;
-  fileName.textContent = file.name;
-  documentName.title = file.name;
-  openingState.hidden = false;
-  window.setTimeout(() => showHome(file), 420);
+  uploadController?.abort();
+  resetDocumentSession();
+  uploadController = new AbortController();
+
+  try {
+    setOpeningState("Uploading document...");
+    const documentMetadata = await api.uploadDocument(file, {
+      signal: uploadController.signal,
+    });
+
+    setOpeningState("Rendering document...");
+    const loadedPdf = await loadPdf(file);
+
+    currentFile = file;
+    currentDocument = documentMetadata;
+    pdfDocument = loadedPdf;
+    showHome();
+    await initializePdfPages();
+    void refreshHealth();
+  } catch (error) {
+    resetDocumentSession();
+    handleApiError(error, { context: "upload" });
+  } finally {
+    uploadController = null;
+    setOpeningState("");
+  }
 }
 
 function resetTestButton() {
@@ -149,9 +554,33 @@ function resetTestButton() {
   testButton.setAttribute("aria-label", "Test translation configuration");
 }
 
+async function runProviderTest() {
+  window.clearTimeout(testTimer);
+  clearNotice();
+  testButton.dataset.state = "wifi";
+  testButton.disabled = true;
+  testButton.setAttribute("aria-label", "Testing Wi-Fi connection");
+
+  await delay(420);
+  testButton.dataset.state = "testing";
+  testButton.setAttribute("aria-label", "Testing translation configuration");
+
+  try {
+    const result = await api.testProvider(buildProviderOverride());
+    testButton.dataset.state = "success";
+    testButton.setAttribute("aria-label", `Connection successful: ${result.model}`);
+  } catch (error) {
+    testButton.dataset.state = "error";
+    testButton.setAttribute("aria-label", errorMessageFor(error));
+    handleApiError(error);
+  }
+
+  testTimer = window.setTimeout(resetTestButton, 1800);
+}
+
 function setPdfZoom(nextZoom, clientX, clientY) {
   const previousZoom = pdfZoom;
-  const clampedZoom = Math.min(MAX_PDF_ZOOM, Math.max(MIN_PDF_ZOOM, nextZoom));
+  const clampedZoom = clamp(nextZoom, MIN_PDF_ZOOM, MAX_PDF_ZOOM);
 
   if (Math.abs(clampedZoom - previousZoom) < 0.001) {
     return;
@@ -181,12 +610,28 @@ function resetPdfZoom() {
 }
 
 function updatePageIndicator() {
-  const currentPage = Math.min(
-    READER_PAGE_COUNT,
-    Math.max(1, Math.floor(pdfScroller.scrollTop / (PDF_PAGE_STEP * pdfZoom)) + 1),
-  );
-  pageIndicator.textContent = `${currentPage} / ${READER_PAGE_COUNT}`;
-  pageIndicator.setAttribute("aria-label", `Current page ${currentPage} of ${READER_PAGE_COUNT}`);
+  const pageCount = getPageCount();
+  let currentPage = 1;
+
+  if (pageViews.size) {
+    const viewportTop = pdfScroller.getBoundingClientRect().top + 8;
+    for (const view of pageViews.values()) {
+      if (view.element.getBoundingClientRect().top <= viewportTop) {
+        currentPage = view.pageNumber;
+      } else {
+        break;
+      }
+    }
+  } else {
+    currentPage = clamp(
+      Math.floor(pdfScroller.scrollTop / (PDF_PAGE_STEP * pdfZoom)) + 1,
+      1,
+      pageCount,
+    );
+  }
+
+  pageIndicator.textContent = `${currentPage} / ${pageCount}`;
+  pageIndicator.setAttribute("aria-label", `Current page ${currentPage} of ${pageCount}`);
 }
 
 function setPointerPosition(x, y) {
@@ -220,6 +665,93 @@ function setOcrState(state) {
   }
 }
 
+function endOcrInteraction() {
+  window.clearTimeout(ocrTimer);
+  translationController?.abort();
+  translationController = null;
+  activeOcrArea = null;
+  setOcrState("");
+}
+
+function translationRequestKey(area) {
+  if (!currentDocument?.document_id || !area.dataset.blockId) {
+    return "demo-translation";
+  }
+  return [
+    currentDocument.document_id,
+    area.dataset.blockId,
+    selectedLanguage || "no-language",
+  ].join(":");
+}
+
+async function performTranslation(area, x, y) {
+  window.clearTimeout(ocrTimer);
+  translationController?.abort();
+  translationController = new AbortController();
+  activeOcrArea = area;
+  setPointerPosition(x, y);
+  setOcrState("loading");
+
+  const blockId = area.dataset.blockId;
+  if (!blockId || !currentDocument?.document_id) {
+    ocrTimer = window.setTimeout(() => {
+      translationBubbleText.textContent =
+        "Large pre-trained language models can retain factual knowledge, but their ability to update and inspect it remains limited.";
+      setOcrState("done");
+    }, 650);
+    return;
+  }
+
+  if (!selectedLanguage) {
+    setOcrState("");
+    showNotice("Choose a language", "Select a target language before translating.", "invalid_request");
+    setLanguageMenuOpen(true);
+    return;
+  }
+
+  try {
+    const response = await api.translateTextBlocks(
+      currentDocument.document_id,
+      {
+        blockIds: [blockId],
+        targetLanguage: selectedLanguage,
+        provider: buildProviderOverride(),
+      },
+      { signal: translationController.signal },
+    );
+    const translation = response.translations.find((item) => item.block_id === blockId);
+    translationBubbleText.textContent = translation?.text || "No translation returned.";
+    clearNotice();
+    setOcrState("done");
+  } catch (error) {
+    if (error?.code === "request_aborted") {
+      return;
+    }
+
+    translationBubbleText.textContent = errorMessageFor(error);
+    setOcrState("done");
+
+    if (error?.code === "block_not_found") {
+      const pageNumber = Number(area.dataset.pageNumber);
+      const pageView = pageViews.get(pageNumber);
+      if (pageView) {
+        pageView.layoutState = "idle";
+        pageView.layoutPromise = null;
+        pageView.blockLayer.replaceChildren();
+        void ensurePageLayout(pageView);
+      }
+    }
+
+    handleApiError(error);
+  }
+}
+
+function startTranslationInteraction(area, x, y) {
+  return translationRequests.run(translationRequestKey(area), () =>
+    performTranslation(area, x, y),
+  );
+}
+
 function openWithExternalApplication() {
   if (!currentFile) {
     return;
@@ -246,7 +778,7 @@ function downloadCurrentPdf() {
 openPdfButton.addEventListener("click", () => pdfInput.click());
 
 pdfInput.addEventListener("change", () => {
-  openPdf(pdfInput.files?.[0]);
+  void openPdf(pdfInput.files?.[0]);
   pdfInput.value = "";
 });
 
@@ -268,7 +800,7 @@ document.addEventListener("drop", (event) => {
   if (app.dataset.view !== "welcome") {
     return;
   }
-  openPdf(event.dataTransfer?.files?.[0]);
+  void openPdf(event.dataTransfer?.files?.[0]);
 });
 
 sidebarToggle.addEventListener("click", () => {
@@ -313,30 +845,7 @@ settingsForm.addEventListener("submit", (event) => {
 });
 
 testButton.addEventListener("click", () => {
-  window.clearTimeout(testTimer);
-  testButton.dataset.state = "wifi";
-  testButton.disabled = true;
-  testButton.setAttribute("aria-label", "Testing Wi-Fi connection");
-
-  testTimer = window.setTimeout(() => {
-    testButton.dataset.state = "testing";
-    testButton.setAttribute("aria-label", "Testing translation configuration");
-
-    testTimer = window.setTimeout(() => {
-      const isConfigured =
-        document.querySelector("#endpointInput").value.trim() &&
-        apiKeyInput.value.trim() &&
-        document.querySelector("#modelInput").value.trim();
-
-      testButton.dataset.state = isConfigured ? "success" : "error";
-      testButton.setAttribute(
-        "aria-label",
-        isConfigured ? "Connection successful" : "Authentication failed. Check your API key.",
-      );
-
-      testTimer = window.setTimeout(resetTestButton, 1800);
-    }, 900);
-  }, 420);
+  void runProviderTest();
 });
 
 openExternalButton.addEventListener("click", openWithExternalApplication);
@@ -348,36 +857,40 @@ warningTooltip.addEventListener("click", () => {
   apiKeyInput.focus();
 });
 
-ocrArea.addEventListener("pointerenter", (event) => {
-  window.clearTimeout(ocrTimer);
-  setPointerPosition(event.clientX, event.clientY);
-  setOcrState("loading");
-  ocrTimer = window.setTimeout(() => {
-    setOcrState("done");
-  }, 650);
+pdfPages.addEventListener("pointerover", (event) => {
+  const area = event.target.closest(".ocr-area");
+  if (!area || area.contains(event.relatedTarget)) {
+    return;
+  }
+  void startTranslationInteraction(area, event.clientX, event.clientY);
 });
 
-ocrArea.addEventListener("pointermove", (event) => {
-  if (homeView.dataset.ocrState) {
+pdfPages.addEventListener("pointermove", (event) => {
+  if (activeOcrArea) {
     setPointerPosition(event.clientX, event.clientY);
   }
 });
 
-ocrArea.addEventListener("pointerleave", () => {
-  window.clearTimeout(ocrTimer);
-  setOcrState("");
+pdfPages.addEventListener("pointerout", (event) => {
+  const area = event.target.closest(".ocr-area");
+  if (area && area === activeOcrArea && !area.contains(event.relatedTarget)) {
+    endOcrInteraction();
+  }
 });
 
-ocrArea.addEventListener("focus", () => {
-  const rect = ocrArea.getBoundingClientRect();
-  setPointerPosition(rect.right, rect.bottom);
-  setOcrState("loading");
-  ocrTimer = window.setTimeout(() => setOcrState("done"), 650);
+pdfPages.addEventListener("focusin", (event) => {
+  const area = event.target.closest(".ocr-area");
+  if (!area) {
+    return;
+  }
+  const rect = area.getBoundingClientRect();
+  void startTranslationInteraction(area, rect.right, rect.bottom);
 });
 
-ocrArea.addEventListener("blur", () => {
-  window.clearTimeout(ocrTimer);
-  setOcrState("");
+pdfPages.addEventListener("focusout", (event) => {
+  if (event.target.closest(".ocr-area") === activeOcrArea) {
+    endOcrInteraction();
+  }
 });
 
 pdfScroller.addEventListener(
@@ -429,5 +942,10 @@ setLanguageMenuOpen(false);
 restoreSelectedLanguage();
 
 if (new URLSearchParams(window.location.search).get("view") === "home") {
-  showHome({ name: "name_of_file.pdf" });
+  currentDocument = {
+    filename: "name_of_file.pdf",
+    page_count: DEMO_PAGE_COUNT,
+  };
+  showHome();
+  showNotice("Warning", "Need API to translate!", "provider_not_configured");
 }
