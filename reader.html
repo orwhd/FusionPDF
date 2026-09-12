@@ -227,7 +227,12 @@
 
             <div class="opening-state" id="openingState" hidden>
               <span class="opening-spinner" aria-hidden="true"></span>
-              <p>Opening document...</p>
+              <p id="openingMessage">Opening document...</p>
+            </div>
+
+            <div class="welcome-error" id="welcomeError" role="alert" hidden>
+              <strong id="welcomeErrorTitle">Document error</strong>
+              <span id="welcomeErrorMessage"></span>
             </div>
           </div>
         </section>
@@ -259,7 +264,7 @@
             </div>
           </div>
 
-          <div class="pointer-translation-layer" id="pointerTranslationLayer" aria-hidden="true">
+          <div class="pointer-translation-layer" id="pointerTranslationLayer">
             <span class="pointer-loading-indicator" id="pointerLoadingIndicator">
               <img src="assets/loading-shape.svg" alt="" />
             </span>
@@ -274,8 +279,8 @@
             type="button"
             aria-label="Configure a translation API to continue"
           >
-            <strong>Warning</strong>
-            <span>Need API to translate!</span>
+            <strong id="noticeTitle">Warning</strong>
+            <span id="noticeMessage">Need API to translate!</span>
           </button>
         </section>
       </main>
@@ -289,6 +294,6 @@
       />
     </div>
 
-    <script src="app.js"></script>
+    <script type="module" src="app.js"></script>
   </body>
 </html>
