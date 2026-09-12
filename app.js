@@ -1,5 +1,6 @@
 import { api, errorMessageFor, isDocumentSessionError } from "./api.js";
 import { getPageMetrics, loadPdf, renderPage } from "./pdf-renderer.js";
+import { createSingleFlight } from "./single-flight.js";
 
 const app = document.querySelector("#app");
 const sidebar = document.querySelector("#sidebar");
@@ -58,6 +59,7 @@ let pointerPosition = { x: 0, y: 0 };
 let activeOcrArea = null;
 let translationController = null;
 let backendHealth = null;
+const translationRequests = createSingleFlight();
 
 function delay(milliseconds) {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
@@ -671,7 +673,18 @@ function endOcrInteraction() {
   setOcrState("");
 }
 
-async function translateActiveBlock(area, x, y) {
+function translationRequestKey(area) {
+  if (!currentDocument?.document_id || !area.dataset.blockId) {
+    return "demo-translation";
+  }
+  return [
+    currentDocument.document_id,
+    area.dataset.blockId,
+    selectedLanguage || "no-language",
+  ].join(":");
+}
+
+async function performTranslation(area, x, y) {
   window.clearTimeout(ocrTimer);
   translationController?.abort();
   translationController = new AbortController();
@@ -731,6 +744,12 @@ async function translateActiveBlock(area, x, y) {
 
     handleApiError(error);
   }
+}
+
+function startTranslationInteraction(area, x, y) {
+  return translationRequests.run(translationRequestKey(area), () =>
+    performTranslation(area, x, y),
+  );
 }
 
 function openWithExternalApplication() {
@@ -843,7 +862,7 @@ pdfPages.addEventListener("pointerover", (event) => {
   if (!area || area.contains(event.relatedTarget)) {
     return;
   }
-  void translateActiveBlock(area, event.clientX, event.clientY);
+  void startTranslationInteraction(area, event.clientX, event.clientY);
 });
 
 pdfPages.addEventListener("pointermove", (event) => {
@@ -865,7 +884,7 @@ pdfPages.addEventListener("focusin", (event) => {
     return;
   }
   const rect = area.getBoundingClientRect();
-  void translateActiveBlock(area, rect.right, rect.bottom);
+  void startTranslationInteraction(area, rect.right, rect.bottom);
 });
 
 pdfPages.addEventListener("focusout", (event) => {

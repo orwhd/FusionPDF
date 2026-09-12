@@ -7,6 +7,7 @@ import {
   errorMessageFor,
   isDocumentSessionError,
 } from "../api.js";
+import { createSingleFlight } from "../single-flight.js";
 
 function jsonResponse(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -129,4 +130,22 @@ test("document session errors are identified for recovery", async () => {
     apiClient.locateTextBlocks("document-id", [1]),
     (error) => error.code === "document_expired" && isDocumentSessionError(error),
   );
+});
+
+test("single-flight prevents duplicate translation work for one interaction", async () => {
+  const requests = createSingleFlight();
+  let requestCount = 0;
+  const task = async () => {
+    requestCount += 1;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return "translated";
+  };
+
+  const pointerOver = requests.run("document:block:Simplified Chinese", task);
+  const focusIn = requests.run("document:block:Simplified Chinese", task);
+  const [first, second] = await Promise.all([pointerOver, focusIn]);
+
+  assert.equal(requestCount, 1);
+  assert.equal(first, "translated");
+  assert.equal(second, "translated");
 });
