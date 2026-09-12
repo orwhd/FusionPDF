@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import Optional
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -25,6 +26,25 @@ logger = logging.getLogger(__name__)
 
 async def _api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code, content=exc.payload())
+
+
+async def _validation_error_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    details = [
+        {
+            "loc": list(error.get("loc", [])),
+            "message": error.get("msg", "Invalid value."),
+            "type": error.get("type", "value_error"),
+        }
+        for error in exc.errors()
+    ]
+    error = ApiError(
+        ErrorCode.INVALID_REQUEST,
+        "The request payload is invalid.",
+        details,
+    )
+    return JSONResponse(status_code=error.status_code, content=error.payload())
 
 
 async def _unexpected_error_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -72,6 +92,7 @@ def create_app(
     )
     app.state.services = services
     app.add_exception_handler(ApiError, _api_error_handler)
+    app.add_exception_handler(RequestValidationError, _validation_error_handler)
     app.add_exception_handler(Exception, _unexpected_error_handler)
     app.add_middleware(
         CORSMiddleware,

@@ -5,8 +5,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional, Tuple
 
+from dotenv import load_dotenv
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_LAYOUT_MODEL_NAME = "PP-DocLayout_plus-L"
+DEFAULT_LAYOUT_CONFIDENCE_THRESHOLD = 0.6
 
 
 def _env_int(
@@ -72,7 +76,11 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
-        values = dict(os.environ if env is None else env)
+        if env is None:
+            load_dotenv(PROJECT_ROOT / ".env", override=False)
+            values = dict(os.environ)
+        else:
+            values = dict(env)
 
         configured_data_dir = values.get("BACKEND_DATA_DIR", "./data")
         data_dir = Path(configured_data_dir).expanduser()
@@ -94,10 +102,12 @@ class Settings:
             ),
             max_upload_bytes=max_upload_mb * 1024 * 1024,
             layout_model_name=values.get(
-                "LAYOUT_MODEL_NAME", "PP-DocLayout_plus-L"
+                "LAYOUT_MODEL_NAME", DEFAULT_LAYOUT_MODEL_NAME
             ),
             layout_confidence_threshold=_env_float(
-                values, "LAYOUT_CONFIDENCE_THRESHOLD", 0.6
+                values,
+                "LAYOUT_CONFIDENCE_THRESHOLD",
+                DEFAULT_LAYOUT_CONFIDENCE_THRESHOLD,
             ),
             layout_device=values.get("LAYOUT_DEVICE", "cpu"),
             layout_box_padding=_env_float(values, "LAYOUT_BOX_PADDING", 2.0),

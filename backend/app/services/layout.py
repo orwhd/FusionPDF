@@ -30,6 +30,7 @@ class PaddleLayoutService:
         self.settings = settings
         self._model: Any = None
         self._model_lock = threading.Lock()
+        self._inference_lock = threading.Lock()
 
     def analyze(
         self,
@@ -45,14 +46,15 @@ class PaddleLayoutService:
         temporary_pdf = self._create_subset_pdf(pdf_path, page_numbers, output_dir)
         try:
             try:
-                predictions = list(
-                    model.predict(
-                        str(temporary_pdf),
-                        batch_size=1,
-                        layout_nms=True,
-                        threshold=self.settings.layout_confidence_threshold,
+                with self._inference_lock:
+                    predictions = list(
+                        model.predict(
+                            str(temporary_pdf),
+                            batch_size=1,
+                            layout_nms=True,
+                            threshold=self.settings.layout_confidence_threshold,
+                        )
                     )
-                )
             except Exception as exc:
                 raise ApiError(
                     ErrorCode.LAYOUT_FAILED,

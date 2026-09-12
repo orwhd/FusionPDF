@@ -62,9 +62,9 @@ paths:
       operationId: locateTextBlocks
       summary: Locate paragraph text blocks on selected PDF pages
       description: |
-        Runs PaddleOCR PP-DocLayout_plus-L and retains only detections whose
-        label is text. The crop images stay on the server and are used later
-        by the translation endpoint.
+        Runs the configured Paddle layout model and retains only detections
+        whose label is text. The crop images stay on the server and are used
+        later by the translation endpoint.
       parameters:
         - $ref: '#/components/parameters/DocumentId'
       requestBody:

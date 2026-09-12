@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from app.errors import ApiError, ErrorCode
+
 
 def ensure_document(client: TestClient, pdf_bytes: bytes) -> str:
     response = client.post(
@@ -89,3 +91,33 @@ def test_rejects_non_pdf(client: TestClient) -> None:
     )
     assert response.status_code == 415
     assert response.json()["error"]["code"] == "unsupported_file"
+
+
+def test_request_validation_uses_contract_error(client: TestClient) -> None:
+    response = client.post("/api/v1/documents", data={})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert response.json()["error"]["details"]
+
+
+def test_layout_model_unavailable_is_contract_error(
+    client: TestClient, pdf_bytes: bytes, monkeypatch
+) -> None:
+    document_id = ensure_document(client, pdf_bytes)
+
+    class FailingLayoutService:
+        def analyze(self, *args, **kwargs):
+            raise ApiError(
+                ErrorCode.LAYOUT_MODEL_UNAVAILABLE,
+                "Paddle layout model could not be initialized.",
+            )
+
+    monkeypatch.setattr(client.app.state.services, "layout", FailingLayoutService())
+
+    response = client.post(
+        f"/api/v1/documents/{document_id}/text-blocks",
+        json={"pages": [1]},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "layout_model_unavailable"

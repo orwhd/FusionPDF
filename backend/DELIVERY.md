@@ -6,7 +6,7 @@
 
 1. 上传 PDF，建立带过期时间的文档会话。
 2. 按前端请求的页面执行 PaddleOCR 版面定位。
-3. 只保留 `PP-DocLayout_plus-L` 输出中 `label=text` 的正文段落块。
+3. 只保留当前可配置 Paddle 版面模型输出中 `label=text` 的正文段落块。
 4. 对选中文本块调用 OpenAI 兼容的多模态大模型，返回逐块译文。
 
 明确不实现：公式识别、表格识别、图表理解、图片/标题/页眉/页脚翻译、全文分析、插件账号、订阅、支付、数据库同步。
@@ -136,6 +136,8 @@ file=<paper.pdf>
 复制 `backend/.env.example` 为 `backend/.env`。必须按部署机器调整：
 
 - `LAYOUT_DEVICE`：通常为 `cpu` 或 `gpu`。
+- `LAYOUT_MODEL_NAME`：默认 `PP-DocLayout_plus-L`。PicoDet 仅作为实验配置，因两段 PDF 正文漏检，不建议作为默认模型。
+- `LAYOUT_CONFIDENCE_THRESHOLD`：默认 `0.6`。PicoDet 实验配置可使用 `0.4`，但不能解决完整段落召回问题。
 - `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`：服务端默认模型；如前端每次传 `provider`，可留空。
 - `CORS_ALLOW_ORIGIN_REGEX`：默认接受标准 32 位 Chrome 扩展 ID。
 - `MAX_UPLOAD_MB`、`SESSION_TTL_SECONDS`：上传限制和会话有效期。
