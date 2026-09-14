@@ -39,6 +39,31 @@ def _create_document(store: DocumentStore, pdf_bytes: bytes) -> str:
     return metadata.document_id
 
 
+def test_translation_prompt_and_response_preserve_line_breaks() -> None:
+    messages = TranslationService._translation_messages(
+        "image-data", "Simplified Chinese", "English"
+    )
+    system_prompt = messages[0]["content"].lower()
+
+    assert "line breaks" in system_prompt
+    assert "paragraph separation" in system_prompt
+    assert "bullet/list structure" in system_prompt
+    assert "newline characters" in system_prompt
+
+    content = TranslationService._extract_content(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": "第一行\n• 第二条\n\n第二段"
+                    }
+                }
+            ]
+        }
+    )
+    assert content == "第一行\n• 第二条\n\n第二段"
+
+
 def test_translation_cache_deduplicates_and_invalidates(tmp_path: Path, pdf_bytes: bytes) -> None:
     settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
     store = DocumentStore(settings)

@@ -290,6 +290,8 @@ class TranslationService:
                     "You are a professional document translation engine. "
                     "Translate the paragraph image faithfully into the target language. "
                     "Preserve paragraph order, meaning, numbers, symbols, citations, and inline notation. "
+                    "Preserve original line breaks, paragraph separation, and bullet/list structure whenever possible. "
+                    "Use newline characters inside the returned text instead of collapsing separate lines into one line. "
                     "Do not add commentary, headings, Markdown fences, or explanations. "
                     "Return only the translated paragraph."
                 ),
