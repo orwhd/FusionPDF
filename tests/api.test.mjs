@@ -8,6 +8,7 @@ import {
   isDocumentSessionError,
 } from "../api.js";
 import { createSingleFlight } from "../single-flight.js";
+import { createProviderStorage } from "../provider-storage.js";
 
 function jsonResponse(status, payload) {
   return new Response(JSON.stringify(payload), {
@@ -148,4 +149,49 @@ test("single-flight prevents duplicate translation work for one interaction", as
   assert.equal(requestCount, 1);
   assert.equal(first, "translated");
   assert.equal(second, "translated");
+});
+
+test("provider storage keeps API keys out of localStorage", async () => {
+  const localData = new Map();
+  const extensionData = new Map();
+  const localStorage = {
+    getItem: (key) => localData.get(key) ?? null,
+    setItem: (key, value) => localData.set(key, value),
+  };
+  const chromeStorage = {
+    get: async (key) => ({ [key]: extensionData.get(key) }),
+    set: async (value) => {
+      for (const [key, item] of Object.entries(value)) {
+        extensionData.set(key, item);
+      }
+    },
+    remove: async (key) => extensionData.delete(key),
+  };
+  const storage = createProviderStorage({ localStorage, chromeStorage });
+
+  await storage.save({
+    baseUrl: "https://example.com/v1",
+    model: "vision-model",
+    rememberApiKey: true,
+    apiKey: "secret-key",
+  });
+
+  assert.equal(extensionData.get("fusionpdf.apiKey"), "secret-key");
+  assert.equal(
+    JSON.parse(localData.get("fusionpdf.providerSettings")).apiKey,
+    undefined,
+  );
+
+  const restored = await storage.load();
+  assert.equal(restored.apiKey, "secret-key");
+  assert.equal(restored.baseUrl, "https://example.com/v1");
+  assert.equal(restored.model, "vision-model");
+
+  await storage.save({
+    baseUrl: "https://example.com/v1",
+    model: "vision-model",
+    rememberApiKey: false,
+    apiKey: "secret-key",
+  });
+  assert.equal(extensionData.has("fusionpdf.apiKey"), false);
 });

@@ -1,5 +1,6 @@
 import { api, errorMessageFor, isDocumentSessionError } from "./api.js";
 import { getPageMetrics, loadPdf, renderPage } from "./pdf-renderer.js";
+import { createProviderStorage } from "./provider-storage.js";
 import { createSingleFlight } from "./single-flight.js";
 
 const app = document.querySelector("#app");
@@ -27,9 +28,9 @@ const noticeTitle = document.querySelector("#noticeTitle");
 const noticeMessage = document.querySelector("#noticeMessage");
 const endpointInput = document.querySelector("#endpointInput");
 const apiKeyInput = document.querySelector("#apiKeyInput");
+const rememberApiKeySwitch = document.querySelector("#rememberApiKeySwitch");
 const modelInput = document.querySelector("#modelInput");
 const testButton = document.querySelector("#testButton");
-const formulaSwitch = document.querySelector("#formulaSwitch");
 const pointerTranslationLayer = document.querySelector("#pointerTranslationLayer");
 const pointerLoadingIndicator = document.querySelector("#pointerLoadingIndicator");
 const translationBubble = document.querySelector("#translationBubble");
@@ -60,6 +61,8 @@ let activeOcrArea = null;
 let translationController = null;
 let backendHealth = null;
 const translationRequests = createSingleFlight();
+const translationCache = new Map();
+const providerStorage = createProviderStorage();
 
 function delay(milliseconds) {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
@@ -194,6 +197,40 @@ function buildProviderOverride() {
   };
 }
 
+function providerCacheSignature() {
+  const provider = buildProviderOverride();
+  if (!provider) {
+    return "server-default";
+  }
+
+  return [
+    provider.base_url || "server-url",
+    provider.model || "server-model",
+    provider.api_key ? "custom-key" : "server-key",
+  ].join("|");
+}
+
+async function persistProviderSettings() {
+  await providerStorage.save({
+    baseUrl: endpointInput.value.trim(),
+    model: modelInput.value.trim(),
+    rememberApiKey: rememberApiKeySwitch.getAttribute("aria-checked") === "true",
+    apiKey: apiKeyInput.value.trim(),
+  });
+}
+
+async function restoreProviderSettings() {
+  const stored = await providerStorage.load();
+  endpointInput.value = stored.baseUrl;
+  modelInput.value = stored.model;
+  rememberApiKeySwitch.disabled = !providerStorage.extensionStorageAvailable;
+
+  if (stored.rememberApiKey) {
+    rememberApiKeySwitch.setAttribute("aria-checked", "true");
+    apiKeyInput.value = stored.apiKey;
+  }
+}
+
 function showHome() {
   if (!currentDocument) {
     return;
@@ -236,6 +273,7 @@ function resetDocumentSession() {
   pageObserver?.disconnect();
   pageObserver = null;
   pageViews.clear();
+  translationCache.clear();
   activeOcrArea = null;
   translationController?.abort();
   translationController = null;
@@ -566,6 +604,7 @@ async function runProviderTest() {
   testButton.setAttribute("aria-label", "Testing translation configuration");
 
   try {
+    await persistProviderSettings();
     const result = await api.testProvider(buildProviderOverride());
     testButton.dataset.state = "success";
     testButton.setAttribute("aria-label", `Connection successful: ${result.model}`);
@@ -681,10 +720,11 @@ function translationRequestKey(area) {
     currentDocument.document_id,
     area.dataset.blockId,
     selectedLanguage || "no-language",
+    providerCacheSignature(),
   ].join(":");
 }
 
-async function performTranslation(area, x, y) {
+async function performTranslation(area, x, y, requestKey) {
   window.clearTimeout(ocrTimer);
   translationController?.abort();
   translationController = new AbortController();
@@ -720,7 +760,9 @@ async function performTranslation(area, x, y) {
       { signal: translationController.signal },
     );
     const translation = response.translations.find((item) => item.block_id === blockId);
-    translationBubbleText.textContent = translation?.text || "No translation returned.";
+    const translatedText = translation?.text || "No translation returned.";
+    translationCache.set(requestKey, translatedText);
+    translationBubbleText.textContent = translatedText;
     clearNotice();
     setOcrState("done");
   } catch (error) {
@@ -747,8 +789,19 @@ async function performTranslation(area, x, y) {
 }
 
 function startTranslationInteraction(area, x, y) {
-  return translationRequests.run(translationRequestKey(area), () =>
-    performTranslation(area, x, y),
+  const key = translationRequestKey(area);
+  const cachedTranslation = translationCache.get(key);
+  if (cachedTranslation !== undefined) {
+    activeOcrArea = area;
+    setPointerPosition(x, y);
+    translationBubbleText.textContent = cachedTranslation;
+    clearNotice();
+    setOcrState("done");
+    return Promise.resolve(cachedTranslation);
+  }
+
+  return translationRequests.run(key, () =>
+    performTranslation(area, x, y, key),
   );
 }
 
@@ -835,9 +888,22 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-formulaSwitch.addEventListener("click", () => {
-  const selected = formulaSwitch.getAttribute("aria-checked") === "true";
-  formulaSwitch.setAttribute("aria-checked", String(!selected));
+rememberApiKeySwitch.addEventListener("click", async () => {
+  const selected = rememberApiKeySwitch.getAttribute("aria-checked") === "true";
+  rememberApiKeySwitch.setAttribute("aria-checked", String(!selected));
+  await persistProviderSettings();
+});
+
+endpointInput.addEventListener("input", () => {
+  void persistProviderSettings();
+});
+
+modelInput.addEventListener("input", () => {
+  void persistProviderSettings();
+});
+
+apiKeyInput.addEventListener("change", () => {
+  void persistProviderSettings();
 });
 
 settingsForm.addEventListener("submit", (event) => {
@@ -940,6 +1006,7 @@ document.addEventListener("keydown", (event) => {
 setSidebarCollapsed(true);
 setLanguageMenuOpen(false);
 restoreSelectedLanguage();
+void restoreProviderSettings();
 
 if (new URLSearchParams(window.location.search).get("view") === "home") {
   currentDocument = {
