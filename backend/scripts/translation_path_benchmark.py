@@ -54,6 +54,12 @@ def _detect_lines(detection: Any, image_path: Path) -> Dict[str, Any]:
         [[float(point[0]), float(point[1])] for point in polygon]
         for polygon in (payload.get("dt_polys", []) or [])
     ]
+    polygons.sort(
+        key=lambda polygon: (
+            min(point[1] for point in polygon),
+            min(point[0] for point in polygon),
+        )
+    )
     scores = payload.get("dt_scores", []) or []
     return {
         "polygons": polygons,

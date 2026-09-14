@@ -41,12 +41,11 @@ layout paragraph crop
 Recognition-only remains one benchmark arm, but it cannot be the default until
 it proves that multi-line paragraphs are handled correctly.
 
-The local proxy benchmark with `PP-OCRv5_server_rec` and
-`PP-OCRv5_server_det` produced two-line/four-line reconstruction with mean
-recognition scores above 0.97, while recognition-only returned `"L"` or empty
-text. `PP-OCRv6_medium_rec` itself is recognized by PaddleOCR 3.4.0 but its
-model files are not available in the current restricted environment, so its
-target metrics are explicitly pending rather than inferred from the proxy.
+The formal `PP-OCRv6_medium_rec` OCR-only benchmark produced zero empty blocks
+with detection plus per-line recognition and 47 empty blocks with
+recognition-only across 99 translation blocks. Full measurements are in
+`pp-ocrv6-benchmark-report.md`. Provider token, cost, and end-to-end comparisons
+remain pending until `FUSIONPDF_PROVIDER_API_KEY` is injected.
 
 ### Benchmark arms
 

@@ -72,24 +72,16 @@ Optional `--reference-json` format:
 The harness calculates character error rate and word error rate per block when
 reference text is supplied.
 
-## Current local proxy result
+## Formal v6 result
 
-`PP-OCRv6_medium_rec` is recognized by PaddleOCR 3.4.0, but the model source is
-not available in the current restricted environment. A proxy run with cached
-`PP-OCRv5_server_rec` and `PP-OCRv5_server_det` on the two-paragraph regression
-PDF produced:
+The formal OCR-only run used the official `PP-OCRv6_medium_rec` model in an
+isolated PaddleOCR 3.7.0 / PaddleX 3.7.2 environment. Recognition-only produced
+47 empty blocks out of 99; detection plus per-line recognition produced zero
+empty blocks and a mean recognition score of 0.9535.
 
-| Path | Paragraph 1 | Paragraph 2 |
-| --- | --- | --- |
-| recognition only | `"L"`, score 0.519, fallback required | empty, score 0.0, fallback required |
-| detection + recognition | full four-line text, mean score 0.987 | full two-line text, mean score 0.974 |
-
-This is strong evidence that `PP-OCRv6_medium_rec` must be evaluated with line
-detection first. Recognition-only is not a safe replacement for the current
-paragraph image path.
-
-`PP-OCRv6_medium_rec` target measurements remain pending until its local model
-files and an external Provider credential are available.
+The full measurements, scenario breakdown, resource usage, and provider
+limitations are in `pp-ocrv6-benchmark-report.md`. The Provider comparison
+remains pending because `FUSIONPDF_PROVIDER_API_KEY` was not injected.
 
 ## Required benchmark matrix
 
