@@ -4,8 +4,11 @@ from pathlib import Path
 
 import yaml
 
+from app.config import Settings
+from app.main import create_app
 
-def test_streaming_contract_is_versioned_and_v1_json_remains_default() -> None:
+
+def test_streaming_contract_is_isolated_from_stable_openapi() -> None:
     contract_path = Path(__file__).resolve().parents[2] / "contracts" / "openapi.yaml"
     contract = yaml.safe_load(contract_path.read_text(encoding="utf-8"))
 
@@ -14,12 +17,21 @@ def test_streaming_contract_is_versioned_and_v1_json_remains_default() -> None:
     ]["post"]["responses"]["200"]
     assert "application/json" in v1_response["content"]
     assert "text/event-stream" not in v1_response["content"]
+    assert "/api/v2/documents/{document_id}/translations/stream" not in contract["paths"]
 
-    stream_operation = contract["paths"][
+    experimental_path = (
+        Path(__file__).resolve().parents[2]
+        / "contracts"
+        / "experimental"
+        / "streaming-openapi.yaml"
+    )
+    experimental = yaml.safe_load(experimental_path.read_text(encoding="utf-8"))
+    stream_operation = experimental["paths"][
         "/api/v2/documents/{document_id}/translations/stream"
     ]["post"]
     assert stream_operation["x-experimental"] is True
     assert stream_operation["x-default-enabled"] is False
+    assert stream_operation["x-implemented"] is False
     assert "text/event-stream" in stream_operation["responses"]["200"]["content"]
 
     for schema_name in (
@@ -28,5 +40,15 @@ def test_streaming_contract_is_versioned_and_v1_json_remains_default() -> None:
         "StreamDoneEvent",
         "StreamErrorEvent",
     ):
-        schema = contract["components"]["schemas"][schema_name]
+        schema = experimental["components"]["schemas"][schema_name]
         assert "api_key" not in schema.get("properties", {})
+
+
+def test_runtime_paths_match_stable_contract(tmp_path: Path) -> None:
+    contract_path = Path(__file__).resolve().parents[2] / "contracts" / "openapi.yaml"
+    contract = yaml.safe_load(contract_path.read_text(encoding="utf-8"))
+    app = create_app(
+        Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
+    )
+
+    assert set(app.openapi()["paths"]) == set(contract["paths"])

@@ -3,6 +3,10 @@
 This runbook is for experiments only. It does not change the default
 image-to-multimodal-LLM translation path.
 
+The proposed SSE contract is isolated in
+`contracts/experimental/streaming-openapi.yaml`; the stable OpenAPI file does
+not declare an unimplemented route.
+
 ## Harness
 
 The harness is:
