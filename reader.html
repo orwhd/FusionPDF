@@ -86,14 +86,15 @@
           </div>
 
           <div class="setting-row switch-row">
-            <label class="setting-label" for="formulaSwitch">Enable formula</label>
+            <label class="setting-label" for="formulaSwitch">Enable formula (not yet)</label>
             <button
               class="m3-switch"
               id="formulaSwitch"
               type="button"
               role="switch"
-              aria-checked="true"
+              aria-checked="false"
               aria-label="Enable formula"
+              disabled
             >
               <span class="m3-switch-thumb"></span>
             </button>
@@ -125,6 +126,21 @@
             />
             <span class="m3-divider" aria-hidden="true"></span>
           </label>
+
+          <div class="setting-row switch-row">
+            <label class="setting-label" for="rememberApiKeySwitch">Remember API key</label>
+            <button
+              class="m3-switch"
+              id="rememberApiKeySwitch"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              aria-label="Remember API key"
+            >
+              <span class="m3-switch-thumb"></span>
+            </button>
+            <span class="m3-divider" aria-hidden="true"></span>
+          </div>
 
           <label class="setting-row input-row" for="modelInput">
             <span class="field-label">MODEL</span>
