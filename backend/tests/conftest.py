@@ -57,6 +57,9 @@ class FakeTranslationService:
     ) -> tuple[str, str]:
         return (provider_override.model if provider_override else "test-model", "OK")
 
+    def invalidate_document(self, document_id: str) -> None:
+        return None
+
 
 @pytest.fixture
 def pdf_bytes() -> bytes:

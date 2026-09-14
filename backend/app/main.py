@@ -74,6 +74,7 @@ def create_app(
                 documents,
                 app_settings.cleanup_interval_seconds,
                 stop_event,
+                on_remove=services.translation.invalidate_document,
             )
         )
         try:

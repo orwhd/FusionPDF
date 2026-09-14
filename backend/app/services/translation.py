@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import threading
 from dataclasses import dataclass
 from typing import Any, List, Optional
 
@@ -21,10 +22,24 @@ class ProviderSettings:
     timeout_seconds: float
 
 
+@dataclass(frozen=True)
+class TranslationCacheKey:
+    document_id: str
+    block_id: str
+    source_language: str
+    target_language: str
+    provider_base_url: str
+    provider_model: str
+
+
 class TranslationService:
     def __init__(self, settings: Settings, store: DocumentStore) -> None:
         self.settings = settings
         self.store = store
+        self._cache: dict[TranslationCacheKey, str] = {}
+        self._inflight: dict[TranslationCacheKey, asyncio.Task[str]] = {}
+        self._document_generation: dict[str, int] = {}
+        self._cache_lock = threading.Lock()
 
     async def translate_blocks(
         self,
@@ -38,21 +53,129 @@ class TranslationService:
         blocks = self.store.get_blocks(document_id, block_ids)
         semaphore = asyncio.Semaphore(self.settings.llm_max_concurrency)
 
+        async def translate_one(block: StoredBlock) -> TranslationItem:
+            cache_key = self._cache_key(
+                document_id=document_id,
+                block_id=block.block_id,
+                source_language=source_language,
+                target_language=target_language,
+                provider=provider,
+            )
+            text = await self._translate_cached(
+                cache_key=cache_key,
+                document_id=document_id,
+                block=block,
+                provider=provider,
+                source_language=source_language,
+                target_language=target_language,
+                semaphore=semaphore,
+            )
+            return TranslationItem(block_id=block.block_id, text=text)
+
+        return await asyncio.gather(*(translate_one(block) for block in blocks))
+
+    async def _translate_cached(
+        self,
+        cache_key: TranslationCacheKey,
+        document_id: str,
+        block: StoredBlock,
+        provider: ProviderSettings,
+        source_language: str,
+        target_language: str,
+        semaphore: asyncio.Semaphore,
+    ) -> str:
+        with self._cache_lock:
+            cached = self._cache.get(cache_key)
+            if cached is not None:
+                return cached
+            task = self._inflight.get(cache_key)
+            if task is None:
+                generation = self._document_generation.get(document_id, 0)
+                task = asyncio.create_task(
+                    self._fetch_and_cache(
+                        cache_key=cache_key,
+                        document_id=document_id,
+                        generation=generation,
+                        block=block,
+                        provider=provider,
+                        source_language=source_language,
+                        target_language=target_language,
+                        semaphore=semaphore,
+                    )
+                )
+                self._inflight[cache_key] = task
+
+        try:
+            return await task
+        finally:
+            with self._cache_lock:
+                if self._inflight.get(cache_key) is task:
+                    self._inflight.pop(cache_key, None)
+
+    async def _fetch_and_cache(
+        self,
+        cache_key: TranslationCacheKey,
+        document_id: str,
+        generation: int,
+        block: StoredBlock,
+        provider: ProviderSettings,
+        source_language: str,
+        target_language: str,
+        semaphore: asyncio.Semaphore,
+    ) -> str:
+        async with semaphore:
+            crop_path = self.store.crop_path(document_id, block)
+            image_data = base64.b64encode(crop_path.read_bytes()).decode("ascii")
+            messages = self._translation_messages(
+                image_data, target_language, source_language
+            )
+            text = await self._perform_translation(provider, messages)
+
+        with self._cache_lock:
+            if self._document_generation.get(document_id, 0) == generation:
+                self._cache[cache_key] = text
+        return text
+
+    async def _perform_translation(
+        self,
+        provider: ProviderSettings,
+        messages: List[dict[str, Any]],
+    ) -> str:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(provider.timeout_seconds)
         ) as client:
+            return await self._chat_completion(client, provider, messages)
 
-            async def translate_one(block: StoredBlock) -> TranslationItem:
-                async with semaphore:
-                    crop_path = self.store.crop_path(document_id, block)
-                    image_data = base64.b64encode(crop_path.read_bytes()).decode("ascii")
-                    messages = self._translation_messages(
-                        image_data, target_language, source_language
-                    )
-                    text = await self._chat_completion(client, provider, messages)
-                    return TranslationItem(block_id=block.block_id, text=text)
+    def invalidate_document(self, document_id: str) -> None:
+        with self._cache_lock:
+            self._document_generation[document_id] = (
+                self._document_generation.get(document_id, 0) + 1
+            )
+            for key in [
+                key for key in self._cache if key.document_id == document_id
+            ]:
+                self._cache.pop(key, None)
+            for key in [
+                key for key in self._inflight if key.document_id == document_id
+            ]:
+                self._inflight.pop(key, None)
 
-            return await asyncio.gather(*(translate_one(block) for block in blocks))
+    @staticmethod
+    def _cache_key(
+        document_id: str,
+        block_id: str,
+        source_language: str,
+        target_language: str,
+        provider: ProviderSettings,
+    ) -> TranslationCacheKey:
+        return TranslationCacheKey(
+            document_id=document_id,
+            block_id=block_id,
+            source_language=source_language.strip(),
+            target_language=target_language.strip(),
+            provider_base_url=provider.base_url.rstrip("/"),
+            provider_model=provider.model,
+        )
 
     async def test_provider(
         self, provider_override: Optional[ProviderConfig]
@@ -95,7 +218,7 @@ class TranslationService:
                 "Translation provider configuration is incomplete.",
             )
         return ProviderSettings(
-            base_url=base_url,
+            base_url=base_url.rstrip("/"),
             api_key=api_key,
             model=model,
             timeout_seconds=timeout_seconds,
