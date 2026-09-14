@@ -623,6 +623,18 @@ input:focus-visible,
   object-fit: fill;
 }
 
+.welcome-default-note {
+  position: absolute;
+  top: 550px;
+  left: clamp(24px, calc((100vw - 896px) / 2), 272px);
+  width: min(715px, calc(100vw - 48px));
+  margin: 0;
+  color: var(--on-surface-variant);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: right;
+}
+
 .welcome-visual {
   position: absolute;
   inset: 0;
@@ -688,7 +700,7 @@ input:focus-visible,
 
 .welcome-error {
   position: absolute;
-  top: 558px;
+  top: 590px;
   left: clamp(24px, calc((100vw - 896px) / 2), 272px);
   display: flex;
   flex-direction: column;
@@ -1082,6 +1094,13 @@ input:focus-visible,
     font-size: 34px;
     line-height: 42px;
     white-space: normal;
+  }
+
+  .welcome-default-note {
+    top: 358px;
+    left: 24px;
+    width: calc(100vw - 48px);
+    text-align: left;
   }
 
   .open-pdf-button,

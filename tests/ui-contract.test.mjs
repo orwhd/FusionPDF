@@ -32,3 +32,10 @@ test("translatable regions use the default cursor", () => {
   const block = css.match(/\.ocr-area \{([\s\S]*?)\}/)?.[1] || "";
   assert.match(block, /cursor:\s*default/);
 });
+
+test("welcome copy states FusionPDF does not take over default PDF handling", () => {
+  assert.match(
+    html,
+    /Chrome keeps your default PDF opening behavior\. FusionPDF only opens PDFs you explicitly choose\./,
+  );
+});
