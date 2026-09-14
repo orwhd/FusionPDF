@@ -16,6 +16,8 @@
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.15);
   --shadow-2: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 6px 2px rgba(0, 0, 0, 0.15);
   --font-body: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --translation-bubble-font-size: 12px;
+  --translation-bubble-line-height: 18px;
 }
 
 * {
@@ -301,6 +303,23 @@ input:focus-visible,
 .switch-row {
   grid-template-columns: 1fr auto;
   padding: 8px 16px;
+}
+
+.select-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: 8px 16px;
+}
+
+.select-row select {
+  min-width: 76px;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--on-surface);
+  font: inherit;
 }
 
 .setting-label,
@@ -905,8 +924,8 @@ input:focus-visible,
 
 .translation-bubble p {
   margin: 0;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--translation-bubble-font-size);
+  line-height: var(--translation-bubble-line-height);
   letter-spacing: 0.5px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

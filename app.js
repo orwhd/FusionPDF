@@ -1,5 +1,9 @@
 import { api, errorMessageFor, isDocumentSessionError } from "./api.js";
 import { getPageMetrics, loadPdf, renderPage } from "./pdf-renderer.js";
+import {
+  createPreferenceStorage,
+  translationLineHeightFor,
+} from "./preferences-storage.js";
 import { createProviderStorage } from "./provider-storage.js";
 import { createSingleFlight } from "./single-flight.js";
 
@@ -29,6 +33,7 @@ const noticeMessage = document.querySelector("#noticeMessage");
 const endpointInput = document.querySelector("#endpointInput");
 const apiKeyInput = document.querySelector("#apiKeyInput");
 const rememberApiKeySwitch = document.querySelector("#rememberApiKeySwitch");
+const translationFontSizeSelect = document.querySelector("#translationFontSizeSelect");
 const modelInput = document.querySelector("#modelInput");
 const testButton = document.querySelector("#testButton");
 const pointerTranslationLayer = document.querySelector("#pointerTranslationLayer");
@@ -63,6 +68,7 @@ let backendHealth = null;
 const translationRequests = createSingleFlight();
 const translationCache = new Map();
 const providerStorage = createProviderStorage();
+const preferenceStorage = createPreferenceStorage();
 
 function delay(milliseconds) {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
@@ -229,6 +235,23 @@ async function restoreProviderSettings() {
     rememberApiKeySwitch.setAttribute("aria-checked", "true");
     apiKeyInput.value = stored.apiKey;
   }
+}
+
+function applyTranslationFontSize(fontSize) {
+  document.documentElement.style.setProperty(
+    "--translation-bubble-font-size",
+    `${fontSize}px`,
+  );
+  document.documentElement.style.setProperty(
+    "--translation-bubble-line-height",
+    `${translationLineHeightFor(fontSize)}px`,
+  );
+}
+
+async function restoreTranslationFontSize() {
+  const fontSize = await preferenceStorage.loadTranslationFontSize();
+  translationFontSizeSelect.value = String(fontSize);
+  applyTranslationFontSize(fontSize);
 }
 
 function showHome() {
@@ -906,6 +929,12 @@ apiKeyInput.addEventListener("change", () => {
   void persistProviderSettings();
 });
 
+translationFontSizeSelect.addEventListener("change", () => {
+  const fontSize = Number(translationFontSizeSelect.value);
+  applyTranslationFontSize(fontSize);
+  void preferenceStorage.saveTranslationFontSize(fontSize);
+});
+
 settingsForm.addEventListener("submit", (event) => {
   event.preventDefault();
 });
@@ -1007,6 +1036,7 @@ setSidebarCollapsed(true);
 setLanguageMenuOpen(false);
 restoreSelectedLanguage();
 void restoreProviderSettings();
+void restoreTranslationFontSize();
 
 if (new URLSearchParams(window.location.search).get("view") === "home") {
   currentDocument = {

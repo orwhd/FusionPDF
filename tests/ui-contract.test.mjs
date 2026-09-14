@@ -23,9 +23,17 @@ test("remember control follows model input and keeps accessible label", () => {
 
 test("translation bubble uses compact text with preserved line breaks", () => {
   const block = css.match(/\.translation-bubble p \{([\s\S]*?)\}/)?.[1] || "";
-  assert.match(block, /font-size:\s*14px/);
-  assert.match(block, /line-height:\s*20px/);
+  assert.match(block, /font-size:\s*var\(--translation-bubble-font-size\)/);
+  assert.match(block, /line-height:\s*var\(--translation-bubble-line-height\)/);
   assert.match(block, /white-space:\s*pre-wrap/);
+  assert.match(css, /--translation-bubble-font-size:\s*12px/);
+  assert.match(css, /--translation-bubble-line-height:\s*18px/);
+});
+
+test("settings expose the supported translation font sizes", () => {
+  for (const size of [12, 14, 16, 18]) {
+    assert.match(html, new RegExp(`<option value="${size}">${size}px</option>`));
+  }
 });
 
 test("translatable regions use the default cursor", () => {
