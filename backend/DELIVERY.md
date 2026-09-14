@@ -6,7 +6,7 @@
 
 1. 上传 PDF，建立带过期时间的文档会话。
 2. 按前端请求的页面执行 PaddleOCR 版面定位。
-3. 只保留当前可配置 Paddle 版面模型输出中 `label=text` 的正文段落块。
+3. 识别正文、摘要和图注等可翻译区域，对外统一返回 `label=text`。
 4. 对选中文本块调用 OpenAI 兼容的多模态大模型，返回逐块译文。
 
 明确不实现：公式识别、表格识别、图表理解、图片/标题/页眉/页脚翻译、全文分析、插件账号、订阅、支付、数据库同步。
@@ -47,8 +47,11 @@
 - 页码从 `1` 开始，不是 `0`。
 - `bbox` 为 `[x0,y0,x1,y1]`，单位是 PDF point，原点是页面左上角，顺序按页内从上到下、从左到右。
 - 前端用 PDF 页面显示宽高与页面 PDF point 尺寸的比例即可换算到 canvas 坐标。
-- 当前只返回 `label="text"` 的段落块；`paragraph_title`、`doc_title`、`header`、`footer`、`reference` 等会被过滤。
+- 后端内部会接收 `text`、`abstract`、`figure_caption`、`figure_title`；对外仍统一返回 `label="text"`。`paragraph_title`、`doc_title`、`header`、`footer`、`reference` 等继续过滤。
+- 同页、同列、行距紧凑且带 bullet/number 标记的连续列表行会合并为一个翻译块；普通正文段落不会仅因距离接近而合并。
 - 翻译是图像翻译：后端把裁出的文本块 PNG 以 data URL 传给多模态模型，因此配置的模型必须支持 `image_url` 输入。
+- 翻译结果按 `document_id + block_id + source_language + target_language + Provider base_url + model` 缓存在内存中。API Key 不进入缓存键；相同请求不会重复调用上游模型。
+- 页面重新定位或文档会话过期时，对应缓存会失效。
 - API Key 可以放在后端 `.env`，也可以由前端在每次请求的 `provider` 中临时传入；后端不持久化前端传入的 Key，也不会在响应里回显。
 - 文档会话默认 30 分钟无访问后清理。块失效时接口返回 `document_expired`，前端应重新上传或重新定位。
 

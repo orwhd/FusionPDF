@@ -88,6 +88,7 @@ async def locate_text_blocks(
         for block in detected
     ]
     services.documents.replace_blocks_for_pages(document_id, pages, stored)
+    services.translation.invalidate_document(document_id)
 
     return LayoutResponse(
         document_id=document_id,

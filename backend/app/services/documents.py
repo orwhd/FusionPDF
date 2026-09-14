@@ -206,9 +206,9 @@ class DocumentStore:
             )
         return path
 
-    def cleanup_expired(self, now: Optional[float] = None) -> int:
+    def cleanup_expired(self, now: Optional[float] = None) -> List[str]:
         current_time = time.time() if now is None else now
-        removed = 0
+        removed: List[str] = []
         if not self.settings.data_dir.is_dir():
             return removed
         with self._lock:
@@ -221,7 +221,7 @@ class DocumentStore:
                         > self.settings.session_ttl_seconds
                     ):
                         shutil.rmtree(entry)
-                        removed += 1
+                        removed.append(entry.name)
                 except FileNotFoundError:
                     continue
         return removed

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+import statistics
 import threading
 import uuid
 from dataclasses import dataclass
@@ -21,6 +23,26 @@ class LayoutBlock:
     bbox: Tuple[float, float, float, float]
     confidence: float
     crop_filename: str
+
+
+@dataclass(frozen=True)
+class _LayoutRegion:
+    page: int
+    label: str
+    bbox: Tuple[float, float, float, float]
+    confidence: float
+    text: str
+
+
+TRANSLATABLE_LABELS = {
+    "text",
+    "abstract",
+    "figure_caption",
+    "figure_title",
+}
+LIST_MARKER_RE = re.compile(
+    r"^(?:[•●○▪▫‣·*\-–—]|\(?\d{1,3}[.)]|[A-Za-z][.)])\s+"
+)
 
 
 class PaddleLayoutService:
@@ -62,7 +84,7 @@ class PaddleLayoutService:
                     str(exc),
                 ) from exc
 
-            blocks: List[LayoutBlock] = []
+            regions: List[_LayoutRegion] = []
             with fitz.open(pdf_path) as pdf:
                 for prediction_index, prediction in enumerate(predictions):
                     if prediction_index >= len(page_numbers):
@@ -73,39 +95,173 @@ class PaddleLayoutService:
                     scale_x, scale_y = self._coordinate_scale(result, page)
 
                     for box in result.get("boxes", []):
-                        label = str(box.get("label", "")).strip().lower()
-                        if label != "text":
+                        source_label = str(box.get("label", "")).strip().lower()
+                        if source_label not in TRANSLATABLE_LABELS:
                             continue
                         bbox = self._scale_bbox(box.get("coordinate"), scale_x, scale_y)
                         bbox = self._pad_and_clip_bbox(bbox, page.rect)
                         if bbox is None:
                             continue
-
-                        block_id = str(uuid.uuid4())
-                        crop_filename = f"{block_id}.png"
-                        crop_path = output_dir / crop_filename
-                        page.get_pixmap(
-                            clip=fitz.Rect(*bbox),
-                            matrix=fitz.Matrix(
-                                self.settings.crop_zoom, self.settings.crop_zoom
-                            ),
-                            alpha=False,
-                        ).save(str(crop_path))
-                        blocks.append(
-                            LayoutBlock(
-                                block_id=block_id,
+                        regions.append(
+                            _LayoutRegion(
                                 page=page_number,
-                                label="text",
+                                label=source_label,
                                 bbox=bbox,
                                 confidence=float(box.get("score", 0.0)),
-                                crop_filename=crop_filename,
+                                text=page.get_text("text", clip=fitz.Rect(*bbox)).strip(),
                             )
                         )
 
+            blocks = self._crop_regions(
+                pdf_path, self._merge_compact_list_regions(regions), output_dir
+            )
             os.utime(output_dir, None)
             return sorted(blocks, key=lambda item: (item.page, item.bbox[1], item.bbox[0]))
         finally:
             temporary_pdf.unlink(missing_ok=True)
+
+    def _crop_regions(
+        self,
+        pdf_path: Path,
+        regions: Sequence[_LayoutRegion],
+        output_dir: Path,
+    ) -> List[LayoutBlock]:
+        blocks: List[LayoutBlock] = []
+        with fitz.open(pdf_path) as pdf:
+            for region in regions:
+                page = pdf[region.page - 1]
+                block_id = str(uuid.uuid4())
+                crop_filename = f"{block_id}.png"
+                page.get_pixmap(
+                    clip=fitz.Rect(*region.bbox),
+                    matrix=fitz.Matrix(
+                        self.settings.crop_zoom, self.settings.crop_zoom
+                    ),
+                    alpha=False,
+                ).save(str(output_dir / crop_filename))
+                blocks.append(
+                    LayoutBlock(
+                        block_id=block_id,
+                        page=region.page,
+                        label="text",
+                        bbox=region.bbox,
+                        confidence=region.confidence,
+                        crop_filename=crop_filename,
+                    )
+                )
+        return blocks
+
+    def _merge_compact_list_regions(
+        self, regions: Sequence[_LayoutRegion]
+    ) -> List[_LayoutRegion]:
+        text_regions = [region for region in regions if region.label == "text"]
+        passthrough = [region for region in regions if region.label != "text"]
+        merged_text: List[_LayoutRegion] = []
+        active_groups: List[List[_LayoutRegion]] = []
+
+        for region in sorted(
+            text_regions, key=lambda item: (item.page, item.bbox[1], item.bbox[0])
+        ):
+            if self._is_bullet_text(region.text):
+                active_group = next(
+                    (
+                        group
+                        for group in active_groups
+                        if self._can_merge_list_regions(group[-1], region)
+                    ),
+                    None,
+                )
+                if active_group is not None:
+                    active_group.append(region)
+                else:
+                    active_groups.append([region])
+                continue
+
+            closed_groups = [
+                group
+                for group in active_groups
+                if self._same_column(group[-1], region)
+                and region.bbox[1] >= group[-1].bbox[3]
+            ]
+            for group in closed_groups:
+                merged_text.append(self._merge_region_group(group))
+                active_groups.remove(group)
+            passthrough.append(region)
+
+        merged_text.extend(
+            self._merge_region_group(group) for group in active_groups
+        )
+
+        return sorted(
+            [*passthrough, *merged_text],
+            key=lambda item: (item.page, item.bbox[1], item.bbox[0]),
+        )
+
+    def _can_merge_list_regions(
+        self, previous: _LayoutRegion, candidate: _LayoutRegion
+    ) -> bool:
+        if previous.page != candidate.page:
+            return False
+        if not self._is_bullet_text(previous.text) or not self._is_bullet_text(
+            candidate.text
+        ):
+            return False
+
+        previous_height = previous.bbox[3] - previous.bbox[1]
+        candidate_height = candidate.bbox[3] - candidate.bbox[1]
+        if previous_height <= 0 or candidate_height <= 0:
+            return False
+        height_ratio = candidate_height / previous_height
+        if height_ratio < 0.65 or height_ratio > 1.5:
+            return False
+
+        if not self._same_column(previous, candidate):
+            return False
+
+        gap = candidate.bbox[1] - previous.bbox[3]
+        maximum_gap = max(8.0, max(previous_height, candidate_height) * 0.8)
+        return -2.0 <= gap <= maximum_gap
+
+    @staticmethod
+    def _same_column(
+        previous: _LayoutRegion, candidate: _LayoutRegion
+    ) -> bool:
+        previous_height = previous.bbox[3] - previous.bbox[1]
+        left_delta = abs(candidate.bbox[0] - previous.bbox[0])
+        if left_delta > max(8.0, previous_height * 0.6):
+            return False
+
+        overlap = max(
+            0.0,
+            min(previous.bbox[2], candidate.bbox[2])
+            - max(previous.bbox[0], candidate.bbox[0]),
+        )
+        minimum_width = min(
+            previous.bbox[2] - previous.bbox[0],
+            candidate.bbox[2] - candidate.bbox[0],
+        )
+        return minimum_width > 0 and overlap / minimum_width >= 0.6
+
+    @staticmethod
+    def _is_bullet_text(text: str) -> bool:
+        first_line = text.strip().splitlines()[0].strip() if text.strip() else ""
+        return bool(first_line and LIST_MARKER_RE.match(first_line))
+
+    @staticmethod
+    def _merge_region_group(regions: Sequence[_LayoutRegion]) -> _LayoutRegion:
+        bbox = (
+            min(region.bbox[0] for region in regions),
+            min(region.bbox[1] for region in regions),
+            max(region.bbox[2] for region in regions),
+            max(region.bbox[3] for region in regions),
+        )
+        return _LayoutRegion(
+            page=regions[0].page,
+            label="text",
+            bbox=bbox,
+            confidence=statistics.fmean(region.confidence for region in regions),
+            text="\n".join(region.text for region in regions if region.text),
+        )
 
     def _get_model(self) -> Any:
         if self._model is not None:
