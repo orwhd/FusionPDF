@@ -148,3 +148,11 @@ file=<paper.pdf>
 ## 8. 后续开发原则
 
 新增能力前先验证能否由现有接口完成。若只是展示或坐标换算，不得增加后端 API；若确需新能力，应先更新 `contracts/openapi.yaml`，再分别实现后端和前端，避免为同一语义增加重复端点。
+
+## 9. 隐私与 Chrome Web Store
+
+- OCR 文本、翻译上下文和文档摘要仍属于用户文档数据；发送给外部 Provider 时必须在隐私政策中披露。
+- Benchmark 的 Provider Key 只能通过 `FUSIONPDF_PROVIDER_API_KEY` 环境变量或受保护 secret 注入，禁止作为命令行参数。
+- 不得使用远程代码、`eval` 或 CDN 动态加载；OCR 模型若进入扩展包，必须是本地 MV3 打包资源。
+- `/api/v2/documents/{document_id}/translations/stream` 仅为实验性 SSE 契约，默认关闭；当前 `/api/v1` JSON 路径仍是默认实现。
+- SSE 使用现有后端 fetch 路径，不新增 Chrome 权限。

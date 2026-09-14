@@ -82,8 +82,8 @@ Fallback to the existing `image_url` path when any of these conditions is true:
 - mean or minimum line score is below the configured threshold;
 - recognized character count is implausibly low for the crop area;
 - line detection returns no line or collapses multiple visually distinct lines;
-- the block contains formula-heavy, table-heavy, rotated, or complex layout
-  content and the text-first path has not passed that scenario;
+- formula-heavy, table-heavy, or rotated blocks always fall back to
+  `image_url` unless that exact scenario has passed the benchmark gate;
 - the Provider rejects the text payload or returns invalid output.
 
 Fallback is per block. A failed OCR block must not disable the text-first path

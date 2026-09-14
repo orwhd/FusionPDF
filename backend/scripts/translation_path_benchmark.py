@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import base64
 import json
+import os
 import statistics
 import sys
 import tempfile
@@ -22,6 +23,9 @@ if str(PROJECT_ROOT) not in sys.path:
 from app.config import Settings
 from app.services.layout import LayoutBlock, PaddleLayoutService
 from app.services.translation import TranslationService
+
+
+PROVIDER_API_KEY_ENV = "FUSIONPDF_PROVIDER_API_KEY"
 
 
 def _payload(result: Any) -> Dict[str, Any]:
@@ -205,6 +209,20 @@ def _cost(
     ) / 1_000_000
 
 
+def _provider_api_key(env_name: str, environ: Optional[dict[str, str]] = None) -> Optional[str]:
+    values = os.environ if environ is None else environ
+    value = values.get(env_name, "").strip()
+    return value or None
+
+
+def _sanitize_error_message(exc: Exception, secrets: Sequence[Optional[str]]) -> str:
+    message = str(exc)
+    for secret in secrets:
+        if secret:
+            message = message.replace(secret, "[REDACTED]")
+    return message
+
+
 def _reference_text(
     references: Dict[str, List[str]], page: int, block_index: int
 ) -> Optional[str]:
@@ -235,7 +253,8 @@ async def _run(args: argparse.Namespace) -> Dict[str, Any]:
 
         detection = TextDetection(model_name=args.det_model, device="cpu")
 
-    provider_ready = bool(args.provider_base_url and args.provider_api_key and args.provider_model)
+    provider_api_key = _provider_api_key(args.provider_api_key_env)
+    provider_ready = bool(args.provider_base_url and provider_api_key and args.provider_model)
     references = {}
     if args.reference_json:
         references = json.loads(args.reference_json.read_text(encoding="utf-8"))
@@ -313,7 +332,7 @@ async def _run(args: argparse.Namespace) -> Dict[str, Any]:
                             provider_result = await _call_provider(
                                 provider_client,
                                 args.provider_base_url,
-                                args.provider_api_key,
+                                provider_api_key,
                                 args.provider_model,
                                 messages,
                                 args.provider_max_tokens,
@@ -338,7 +357,9 @@ async def _run(args: argparse.Namespace) -> Dict[str, Any]:
                     except Exception as exc:
                         record["error"] = {
                             "type": type(exc).__name__,
-                            "message": str(exc),
+                            "message": _sanitize_error_message(
+                                exc, [provider_api_key]
+                            ),
                         }
                     record["total_latency_seconds"] = time.perf_counter() - started
                     reference = record.get("reference_text")
@@ -362,8 +383,8 @@ async def _run(args: argparse.Namespace) -> Dict[str, Any]:
     }
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--pdf", type=Path, required=True)
     parser.add_argument("--pages", default="1")
     parser.add_argument("--output", type=Path, required=True)
@@ -381,13 +402,18 @@ def main() -> int:
     parser.add_argument("--source-language", default="auto")
     parser.add_argument("--fallback-threshold", type=float, default=0.8)
     parser.add_argument("--provider-base-url")
-    parser.add_argument("--provider-api-key")
+    parser.add_argument("--provider-api-key-env", default=PROVIDER_API_KEY_ENV)
     parser.add_argument("--provider-model")
     parser.add_argument("--provider-timeout-seconds", type=float, default=90.0)
     parser.add_argument("--provider-max-tokens", type=int, default=2048)
     parser.add_argument("--input-cost-per-million", type=float)
     parser.add_argument("--output-cost-per-million", type=float)
     parser.add_argument("--reference-json", type=Path)
+    return parser
+
+
+def main() -> int:
+    parser = _build_parser()
     args = parser.parse_args()
     args.pages = [int(page.strip()) for page in args.pages.split(",") if page.strip()]
     if not args.pages:

@@ -125,6 +125,80 @@ paths:
           $ref: '#/components/responses/ProviderTimeout'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v2/documents/{document_id}/translations/stream:
+    post:
+      tags: [translations]
+      x-experimental: true
+      x-default-enabled: false
+      operationId: streamTextBlockTranslations
+      summary: Stream translation deltas as server-sent events
+      description: |
+        Experimental versioned SSE endpoint. The existing /api/v1 JSON endpoint
+        remains the default and is not replaced by this contract addition.
+
+        The response uses text/event-stream with start, delta, done, and error
+        events. Only a complete successful done event may be written to the
+        final translation cache. Events must not contain API keys,
+        Authorization headers, raw Provider request bodies, or complete user
+        documents.
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranslationRequest'
+      responses:
+        '200':
+          description: Server-sent translation event stream
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-cache
+            X-Accel-Buffering:
+              schema:
+                type: string
+                const: no
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  UTF-8 SSE frames. Each frame has an event name and JSON data.
+                  The event payload schemas are documented under
+                  StreamStartEvent, StreamDeltaEvent, StreamDoneEvent, and
+                  StreamErrorEvent.
+              examples:
+                start:
+                  value: |
+                    event: start
+                    data: {"type":"start","block_id":"00000000-0000-4000-8000-000000000001","target_language":"Simplified Chinese"}
+                delta:
+                  value: |
+                    event: delta
+                    data: {"type":"delta","block_id":"00000000-0000-4000-8000-000000000001","text":"第一行\\n"}
+                done:
+                  value: |
+                    event: done
+                    data: {"type":"done","block_id":"00000000-0000-4000-8000-000000000001","text":"第一行\\n第二行","cached":false}
+                error:
+                  value: |
+                    event: error
+                    data: {"type":"error","block_id":"00000000-0000-4000-8000-000000000001","code":"provider_timeout","message":"The translation provider timed out."}
+        '400':
+          $ref: '#/components/responses/ProviderNotConfigured'
+        '404':
+          $ref: '#/components/responses/BlockOrDocumentNotFound'
+        '410':
+          $ref: '#/components/responses/DocumentExpired'
+        '502':
+          $ref: '#/components/responses/ProviderRequestFailed'
+        '504':
+          $ref: '#/components/responses/ProviderTimeout'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/v1/providers/test:
     post:
       tags: [providers]
@@ -333,6 +407,71 @@ components:
         message:
           type: string
           example: OK
+    StreamStartEvent:
+      type: object
+      required: [type, block_id, target_language]
+      properties:
+        type:
+          type: string
+          const: start
+        block_id:
+          type: string
+          format: uuid
+        target_language:
+          type: string
+    StreamDeltaEvent:
+      type: object
+      required: [type, block_id, text]
+      properties:
+        type:
+          type: string
+          const: delta
+        block_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          description: Incremental translated text; newlines remain in the string.
+    StreamDoneEvent:
+      type: object
+      required: [type, block_id, text, cached]
+      properties:
+        type:
+          type: string
+          const: done
+        block_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          description: Complete translated text. Only this complete value may be cached.
+        cached:
+          type: boolean
+    StreamErrorEvent:
+      type: object
+      required: [type, code, message]
+      properties:
+        type:
+          type: string
+          const: error
+        block_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+        code:
+          type: string
+          enum:
+            - invalid_request
+            - document_not_found
+            - document_expired
+            - block_not_found
+            - provider_not_configured
+            - provider_timeout
+            - provider_request_failed
+            - internal_error
+        message:
+          type: string
     ErrorResponse:
       type: object
       required: [error]

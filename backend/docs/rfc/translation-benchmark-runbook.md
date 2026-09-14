@@ -32,14 +32,27 @@ python3 scripts/translation_path_benchmark.py \
   --det-model PP-OCRv5_server_det \
   --mode image_llm ocr_crop_llm ocr_detect_rec_llm \
   --provider-base-url https://api.openai.com/v1 \
-  --provider-api-key "$LLM_API_KEY" \
   --provider-model gpt-4o-mini \
   --input-cost-per-million 0 \
   --output-cost-per-million 0 \
   --output /private/tmp/translation-path-benchmark.json
 ```
 
-Do not put the API Key in the output JSON, source control, or logs.
+Inject the Provider key only through the environment:
+
+```bash
+export FUSIONPDF_PROVIDER_API_KEY="$(your-secret-manager-command)"
+```
+
+To use a different environment variable name without exposing its value:
+
+```bash
+--provider-api-key-env MY_PROVIDER_SECRET_ENV
+```
+
+Do not pass the key on the command line, put it in command history, output JSON,
+source control, CI arguments, exception messages, or logs. The harness redacts
+the resolved key from captured error strings.
 
 ## Reference scoring
 
@@ -89,4 +102,3 @@ files and an external Provider credential are available.
 Use the same Provider, model, prompt, page set, cache state, and CPU thread
 settings for all arms. Record the raw OCR text and Provider response for each
 block so the results can be audited without storing credentials.
-
