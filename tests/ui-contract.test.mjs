@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const html = readFileSync(new URL("../reader.html", import.meta.url), "utf8");
+const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+
+test("formula switch is permanently disabled", () => {
+  const formula = html.match(/<button[\s\S]*?id="formulaSwitch"[\s\S]*?<\/button>/)?.[0] || "";
+  assert.match(formula, /aria-checked="false"/);
+  assert.match(formula, /\sdisabled(?:\s|>)/);
+  assert.match(html, />Enable formula \(not yet\)</);
+});
+
+test("remember control follows model input and keeps accessible label", () => {
+  const modelIndex = html.indexOf('id="modelInput"');
+  const rememberIndex = html.indexOf('id="rememberApiKeySwitch"');
+  assert.ok(modelIndex >= 0);
+  assert.ok(rememberIndex > modelIndex);
+  assert.match(html, />Remember</);
+  assert.match(html, /aria-label="Remember API key"/);
+});
+
+test("translation bubble uses compact text with preserved line breaks", () => {
+  const block = css.match(/\.translation-bubble p \{([\s\S]*?)\}/)?.[1] || "";
+  assert.match(block, /font-size:\s*14px/);
+  assert.match(block, /line-height:\s*20px/);
+  assert.match(block, /white-space:\s*pre-wrap/);
+});
+
+test("translatable regions use the default cursor", () => {
+  const block = css.match(/\.ocr-area \{([\s\S]*?)\}/)?.[1] || "";
+  assert.match(block, /cursor:\s*default/);
+});

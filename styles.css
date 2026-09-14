@@ -893,9 +893,11 @@ input:focus-visible,
 
 .translation-bubble p {
   margin: 0;
-  font-size: 16px;
-  line-height: 24px;
+  font-size: 14px;
+  line-height: 20px;
   letter-spacing: 0.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .home-view[data-ocr-state="loading"] .pointer-loading-indicator {
