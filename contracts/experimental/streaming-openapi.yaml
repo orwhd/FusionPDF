@@ -3,8 +3,9 @@ info:
   title: FusionPDF Experimental Streaming API
   version: 0.1.0
   description: |
-    Experimental, unimplemented SSE contract. Do not treat this file as part
-    of the stable FusionPDF API. The stable contract is ../openapi.yaml.
+    Experimental SSE contract implementing the hidden /api/v2 route. Do not
+    treat this file as part of the stable FusionPDF API. The stable contract
+    is ../openapi.yaml.
 servers:
   - url: http://127.0.0.1:8000
     description: Local development
@@ -14,7 +15,9 @@ paths:
       tags: [translations]
       x-experimental: true
       x-default-enabled: false
-      x-implemented: false
+      x-implemented: true
+      x-implementation: app/api_stream.py
+      x-event-stream-tests: tests/test_streaming.py
       operationId: streamTextBlockTranslations
       summary: Stream translation deltas as server-sent events
       description: |

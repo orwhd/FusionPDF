@@ -31,7 +31,7 @@ def test_streaming_contract_is_isolated_from_stable_openapi() -> None:
     ]["post"]
     assert stream_operation["x-experimental"] is True
     assert stream_operation["x-default-enabled"] is False
-    assert stream_operation["x-implemented"] is False
+    assert stream_operation["x-implemented"] is True
     assert "text/event-stream" in stream_operation["responses"]["200"]["content"]
 
     for schema_name in (

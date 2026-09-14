@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import threading
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 import httpx
 
@@ -30,6 +31,16 @@ class TranslationCacheKey:
     target_language: str
     provider_base_url: str
     provider_model: str
+
+
+@dataclass(frozen=True)
+class PreparedTranslationStream:
+    document_id: str
+    blocks: List[StoredBlock]
+    target_language: str
+    source_language: str
+    provider: ProviderSettings
+    generation: int
 
 
 class TranslationService:
@@ -73,6 +84,187 @@ class TranslationService:
             return TranslationItem(block_id=block.block_id, text=text)
 
         return await asyncio.gather(*(translate_one(block) for block in blocks))
+
+    def prepare_translation_stream(
+        self,
+        document_id: str,
+        block_ids: List[str],
+        target_language: str,
+        source_language: str,
+        provider_override: Optional[ProviderConfig],
+    ) -> PreparedTranslationStream:
+        provider = self._resolve_provider(provider_override)
+        blocks = self.store.get_blocks(document_id, block_ids)
+        for block in blocks:
+            self.store.crop_path(document_id, block)
+        with self._cache_lock:
+            generation = self._document_generation.get(document_id, 0)
+        return PreparedTranslationStream(
+            document_id=document_id,
+            blocks=blocks,
+            target_language=target_language,
+            source_language=source_language,
+            provider=provider,
+            generation=generation,
+        )
+
+    async def stream_translations(
+        self, prepared: PreparedTranslationStream
+    ) -> AsyncIterator[Dict[str, Any]]:
+        for block in prepared.blocks:
+            cache_key = self._cache_key(
+                document_id=prepared.document_id,
+                block_id=block.block_id,
+                source_language=prepared.source_language,
+                target_language=prepared.target_language,
+                provider=prepared.provider,
+            )
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+
+            yield {
+                "type": "start",
+                "block_id": block.block_id,
+                "target_language": prepared.target_language,
+            }
+            if cached is not None:
+                yield {
+                    "type": "delta",
+                    "block_id": block.block_id,
+                    "text": cached,
+                }
+                yield {
+                    "type": "done",
+                    "block_id": block.block_id,
+                    "text": cached,
+                    "cached": True,
+                }
+                continue
+
+            chunks: List[str] = []
+            try:
+                crop_path = self.store.crop_path(prepared.document_id, block)
+                image_data = base64.b64encode(crop_path.read_bytes()).decode("ascii")
+                messages = self._translation_messages(
+                    image_data,
+                    prepared.target_language,
+                    prepared.source_language,
+                )
+                async for delta in self._stream_provider(prepared.provider, messages):
+                    chunks.append(delta)
+                    yield {
+                        "type": "delta",
+                        "block_id": block.block_id,
+                        "text": delta,
+                    }
+                final_text = "".join(chunks).strip()
+                if not final_text:
+                    raise ApiError(
+                        ErrorCode.PROVIDER_REQUEST_FAILED,
+                        "The translation provider returned an empty response.",
+                    )
+                with self._cache_lock:
+                    if (
+                        self._document_generation.get(prepared.document_id, 0)
+                        == prepared.generation
+                    ):
+                        self._cache[cache_key] = final_text
+                yield {
+                    "type": "done",
+                    "block_id": block.block_id,
+                    "text": final_text,
+                    "cached": False,
+                }
+            except asyncio.CancelledError:
+                raise
+            except ApiError as exc:
+                yield {
+                    "type": "error",
+                    "block_id": block.block_id,
+                    "code": exc.code.value,
+                    "message": exc.message,
+                }
+            except Exception:
+                yield {
+                    "type": "error",
+                    "block_id": block.block_id,
+                    "code": ErrorCode.INTERNAL_ERROR.value,
+                    "message": "An unexpected internal error occurred.",
+                }
+
+    async def _stream_provider(
+        self,
+        provider: ProviderSettings,
+        messages: List[dict[str, Any]],
+    ) -> AsyncIterator[str]:
+        endpoint = provider.base_url.rstrip("/")
+        if not endpoint.endswith("/chat/completions"):
+            endpoint = f"{endpoint}/chat/completions"
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(provider.timeout_seconds)
+            ) as client:
+                async with client.stream(
+                    "POST",
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {provider.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": provider.model,
+                        "messages": messages,
+                        "max_tokens": self.settings.llm_max_tokens,
+                        "stream": True,
+                    },
+                ) as response:
+                    response.raise_for_status()
+                    async for line in response.aiter_lines():
+                        data = line.strip()
+                        if not data or not data.startswith("data:"):
+                            continue
+                        data = data[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        delta = self._extract_stream_delta(json.loads(data))
+                        if delta:
+                            yield delta
+        except httpx.TimeoutException as exc:
+            raise ApiError(
+                ErrorCode.PROVIDER_TIMEOUT,
+                "The translation provider timed out.",
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            raise ApiError(
+                ErrorCode.PROVIDER_REQUEST_FAILED,
+                "The translation provider rejected the request.",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ApiError(
+                ErrorCode.PROVIDER_REQUEST_FAILED,
+                "The translation provider request failed.",
+            ) from exc
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise ApiError(
+                ErrorCode.PROVIDER_REQUEST_FAILED,
+                "The translation provider returned an invalid response.",
+            ) from exc
+
+    @staticmethod
+    def _extract_stream_delta(payload: Any) -> str:
+        content = payload["choices"][0]["delta"]["content"]
+        if content is None:
+            return ""
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                item.get("text", "")
+                for item in content
+                if isinstance(item, dict) and isinstance(item.get("text"), str)
+            )
+        raise ValueError("Unsupported streaming chat completion content")
 
     async def _translate_cached(
         self,

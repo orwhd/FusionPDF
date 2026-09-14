@@ -163,10 +163,11 @@ Accept: text/event-stream
 Content-Type: text/event-stream
 ```
 
-This route is intentionally kept in
-`contracts/experimental/streaming-openapi.yaml` and is not part of the stable
-`contracts/openapi.yaml` until the server implementation and event-stream tests
-exist.
+This route is implemented in `app/api_stream.py` and its contract remains in
+`contracts/experimental/streaming-openapi.yaml`. Event-stream tests cover
+start/delta/done/error, complete-only caching, error isolation, and client
+cancellation in `tests/test_streaming.py`. It is still not part of the stable
+`contracts/openapi.yaml`.
 
 SSE is preferred over NDJSON because browser clients and Proxy layers commonly
 support it, and it has a clear event boundary plus heartbeat mechanism.

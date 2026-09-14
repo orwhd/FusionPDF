@@ -154,5 +154,5 @@ file=<paper.pdf>
 - OCR 文本、翻译上下文和文档摘要仍属于用户文档数据；发送给外部 Provider 时必须在隐私政策中披露。
 - Benchmark 的 Provider Key 只能通过 `FUSIONPDF_PROVIDER_API_KEY` 环境变量或受保护 secret 注入，禁止作为命令行参数。
 - 不得使用远程代码、`eval` 或 CDN 动态加载；OCR 模型若进入扩展包，必须是本地 MV3 打包资源。
-- `/api/v2/documents/{document_id}/translations/stream` 暂未实现；其契约隔离在 `contracts/experimental/streaming-openapi.yaml`，稳定 `contracts/openapi.yaml` 只描述实际可用的 `/api/v1` 路径。
+- `/api/v2/documents/{document_id}/translations/stream` 已作为实验路径实现，但隐藏于稳定 OpenAPI；其契约隔离在 `contracts/experimental/streaming-openapi.yaml`，稳定 `contracts/openapi.yaml` 仍只描述 `/api/v1` 路径。
 - SSE 使用现有后端 fetch 路径，不新增 Chrome 权限。
