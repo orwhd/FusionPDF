@@ -60,3 +60,28 @@ def test_runtime_paths_match_stable_contract(tmp_path: Path) -> None:
         "provider_empty_content",
         "provider_invalid_response",
     }.issubset(error_codes)
+
+    provider_config = contract["components"]["schemas"]["ProviderConfig"]
+    assert provider_config["properties"]["reasoning_enabled"]["default"] is False
+    assert provider_config["properties"]["reasoning_effort"] == {
+        "type": "string",
+        "enum": ["low", "high", "max"],
+        "default": "low",
+    }
+    provider_test = contract["components"]["schemas"]["ProviderTestResponse"]
+    assert {
+        "supports_reasoning",
+        "supports_reasoning_effort",
+        "reasoning_effort_values",
+    }.issubset(provider_test["properties"])
+
+    experimental_path = (
+        Path(__file__).resolve().parents[2]
+        / "contracts"
+        / "experimental"
+        / "streaming-openapi.yaml"
+    )
+    experimental = yaml.safe_load(experimental_path.read_text(encoding="utf-8"))
+    experimental_provider = experimental["components"]["schemas"]["ProviderConfig"]
+    assert experimental_provider["properties"]["reasoning_enabled"]["default"] is False
+    assert experimental_provider["properties"]["reasoning_effort"]["default"] == "low"

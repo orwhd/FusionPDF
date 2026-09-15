@@ -69,6 +69,168 @@ def test_translation_prompt_and_response_preserve_line_breaks() -> None:
     assert content == "第一行\n• 第二条\n\n第二段"
 
 
+def test_provider_reasoning_capabilities_are_explicit(tmp_path: Path) -> None:
+    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
+    service = TranslationService(settings, DocumentStore(settings))
+
+    deepseek = service._capabilities_for_provider(
+        "https://api.deepseek.com", "deepseek-flash"
+    )
+    unknown = service._capabilities_for_provider(
+        "https://example.com/v1", "vision-model"
+    )
+
+    assert deepseek.supports_reasoning is True
+    assert deepseek.supports_reasoning_effort is True
+    assert deepseek.reasoning_effort_values == ("low", "high", "max")
+    assert unknown.supports_reasoning is False
+    assert unknown.supports_reasoning_effort is False
+    assert unknown.reasoning_effort_values == ()
+
+
+def test_deepseek_reasoning_payload_and_budget(tmp_path: Path) -> None:
+    settings = Settings.from_env(
+        {
+            "BACKEND_DATA_DIR": str(tmp_path / "data"),
+            "LLM_MAX_TOKENS": "2048",
+            "LLM_RETRY_MAX_TOKENS": "4096",
+        }
+    )
+    service = TranslationService(settings, DocumentStore(settings))
+    provider = service._resolve_provider(
+        ProviderConfig(
+            base_url="https://api.deepseek.com",
+            api_key="secret-key",
+            model="deepseek-flash",
+            reasoning_enabled=True,
+            reasoning_effort="high",
+        )
+    )
+    payload = service._provider_payload(
+        provider,
+        [{"role": "user", "content": "test"}],
+        service._request_max_tokens(provider),
+        stream=False,
+    )
+
+    assert provider.reasoning_enabled is True
+    assert provider.reasoning_effort == "high"
+    assert payload["thinking"] == {"type": "enabled"}
+    assert payload["reasoning_effort"] == "high"
+    assert payload["max_tokens"] == 8192
+    assert service._retry_max_tokens(provider) == 16384
+
+
+@pytest.mark.parametrize(
+    "target_language",
+    ["Japanese", "Simplified Chinese", "Arabic", "Russian"],
+)
+def test_multilingual_long_paragraphs_use_reasoning_budget(
+    tmp_path: Path, target_language: str
+) -> None:
+    settings = Settings.from_env(
+        {
+            "BACKEND_DATA_DIR": str(tmp_path / "data"),
+            "LLM_MAX_TOKENS": "2048",
+            "LLM_RETRY_MAX_TOKENS": "4096",
+        }
+    )
+    service = TranslationService(settings, DocumentStore(settings))
+    provider = service._resolve_provider(
+        ProviderConfig(
+            base_url="https://api.deepseek.com",
+            api_key="secret-key",
+            model="deepseek-flash",
+            reasoning_enabled=True,
+            reasoning_effort="low",
+        )
+    )
+    long_text = f"long-{target_language}-translation-" * 200
+    content = TranslationService._extract_content(
+        {
+            "choices": [
+                {
+                    "message": {"content": long_text},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+    )
+
+    assert content == long_text
+    assert service._request_max_tokens(provider) == 8192
+    assert service._retry_max_tokens(provider) == 16384
+
+
+def test_non_reasoning_provider_omits_reasoning_fields(tmp_path: Path) -> None:
+    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
+    service = TranslationService(settings, DocumentStore(settings))
+    provider = service._resolve_provider(
+        ProviderConfig(
+            base_url="https://example.com/v1",
+            api_key="secret-key",
+            model="vision-model",
+            reasoning_enabled=True,
+            reasoning_effort="high",
+        )
+    )
+    payload = service._provider_payload(
+        provider,
+        [{"role": "user", "content": "test"}],
+        service._request_max_tokens(provider),
+        stream=False,
+    )
+
+    assert provider.reasoning_enabled is False
+    assert "thinking" not in payload
+    assert "reasoning_effort" not in payload
+    assert payload["max_tokens"] == settings.llm_max_tokens
+
+
+def test_reasoning_cache_isolation_for_four_combinations(
+    tmp_path: Path, pdf_bytes: bytes
+) -> None:
+    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
+    store = DocumentStore(settings)
+    document_id = _create_document(store, pdf_bytes)
+    service = TranslationService(settings, store)
+    calls = 0
+
+    async def fake_translation(provider, messages):
+        nonlocal calls
+        calls += 1
+        return f"translated-{calls}"
+
+    service._perform_translation = fake_translation
+    combinations = (
+        (False, "low"),
+        (False, "high"),
+        (True, "low"),
+        (True, "high"),
+    )
+
+    async def scenario() -> None:
+        for enabled, effort in combinations:
+            await service.translate_blocks(
+                document_id,
+                ["00000000-0000-4000-8000-000000000001"],
+                "Japanese",
+                "auto",
+                ProviderConfig(
+                    base_url="https://api.deepseek.com",
+                    api_key="secret-key",
+                    model="deepseek-flash",
+                    reasoning_enabled=enabled,
+                    reasoning_effort=effort,
+                ),
+            )
+
+    asyncio.run(scenario())
+
+    assert calls == 4
+    assert len(service._cache) == 4
+
+
 def test_extract_content_handles_strings_arrays_and_reasoning_only() -> None:
     assert TranslationService._extract_content(
         {"choices": [{"message": {"content": "translated"}, "finish_reason": "stop"}]}
@@ -169,6 +331,8 @@ def test_provider_truncation_retries_with_larger_token_budget(
         api_key="secret-key",
         model="deepseek-chat",
         timeout_seconds=30,
+        reasoning_enabled=False,
+        reasoning_effort="low",
     )
 
     async def scenario() -> str:
@@ -394,6 +558,44 @@ def _prepare_document(client: TestClient, pdf_bytes: bytes) -> str:
         json={"pages": [1]},
     )
     return document_id
+
+
+def test_provider_test_returns_reasoning_capabilities(
+    tmp_path: Path, monkeypatch
+) -> None:
+    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
+    app = create_app(settings=settings, layout_service=_FakeLayoutService())
+    service = app.state.services.translation
+
+    async def fake_chat_completion(client, provider, messages):
+        return "OK"
+
+    monkeypatch.setattr(service, "_chat_completion", fake_chat_completion)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/providers/test",
+            json={
+                "provider": {
+                    "base_url": "https://api.deepseek.com",
+                    "api_key": "secret-key",
+                    "model": "deepseek-flash",
+                    "reasoning_enabled": True,
+                    "reasoning_effort": "high",
+                }
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True,
+        "model": "deepseek-flash",
+        "message": "OK",
+        "supports_reasoning": True,
+        "supports_reasoning_effort": True,
+        "reasoning_effort_values": ["low", "high", "max"],
+    }
+    assert "secret-key" not in response.text
 
 
 def test_v1_translation_retries_truncated_reasoning_response(

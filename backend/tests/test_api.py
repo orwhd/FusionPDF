@@ -51,7 +51,14 @@ def test_document_layout_and_translation_flow(
         },
     )
     assert provider_response.status_code == 200
-    assert provider_response.json()["ok"] is True
+    assert provider_response.json() == {
+        "ok": True,
+        "model": "vision-model",
+        "message": "OK",
+        "supports_reasoning": False,
+        "supports_reasoning_effort": False,
+        "reasoning_effort_values": [],
+    }
 
     translation_response = client.post(
         f"/api/v1/documents/{document_id}/translations",

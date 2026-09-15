@@ -51,6 +51,7 @@
 - 同页、同列、行距紧凑且带 bullet/number 标记的连续列表行会合并为一个翻译块；普通正文段落不会仅因距离接近而合并。
 - 翻译是图像翻译：后端把裁出的文本块 PNG 以 data URL 传给多模态模型，因此配置的模型必须支持 `image_url` 输入。
 - 翻译结果按 `document_id + block_id + source_language + target_language + Provider base_url + model` 缓存在内存中。API Key 不进入缓存键；相同请求不会重复调用上游模型。
+- 缓存键同时包含 `reasoning_enabled` 和 `reasoning_effort`，reasoning 开关前后不会互相命中。
 - 页面重新定位或文档会话过期时，对应缓存会失效。
 - API Key 可以放在后端 `.env`，也可以由前端在每次请求的 `provider` 中临时传入；后端不持久化前端传入的 Key，也不会在响应里回显。
 - 文档会话默认 30 分钟无访问后清理。块失效时接口返回 `document_expired`，前端应重新上传或重新定位。
@@ -146,7 +147,10 @@ file=<paper.pdf>
 - `LAYOUT_CONFIDENCE_THRESHOLD`：默认 `0.6`。PicoDet 实验配置可使用 `0.4`，但不能解决完整段落召回问题。
 - `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`：服务端默认模型；如前端每次传 `provider`，可留空。
 - `LLM_MAX_TOKENS`：首次 Provider 请求上限；`LLM_RETRY_MAX_TOKENS`：检测到 `finish_reason=length` 后一次性重试的上限。
+- Provider 的 `reasoning_enabled` 默认 `false`，`reasoning_effort` 默认 `low`。DeepSeek 官方 `deepseek-flash` 支持 `low/high/max`；其他 Provider 不发送 reasoning 字段。
+- 开启 reasoning 时，本次首次 token 预算为 `LLM_MAX_TOKENS × 4`，重试预算为 `LLM_RETRY_MAX_TOKENS × 4`。
 - Provider 日志只记录 `finish_reason`、usage、content 类型、是否存在 reasoning_content 和响应耗时，不记录 Key、Authorization、全文或 reasoning 内容。
+- `/api/v1/providers/test` 返回 `supports_reasoning`、`supports_reasoning_effort` 和 `reasoning_effort_values`；未知 Provider 返回 false，不做能力猜测。
 - `CORS_ALLOW_ORIGIN_REGEX`：默认接受标准 32 位 Chrome 扩展 ID。
 - `MAX_UPLOAD_MB`、`SESSION_TTL_SECONDS`：上传限制和会话有效期。
 

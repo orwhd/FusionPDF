@@ -91,6 +91,13 @@ components:
           type: number
           exclusiveMinimum: 0
           maximum: 600
+        reasoning_enabled:
+          type: boolean
+          default: false
+        reasoning_effort:
+          type: string
+          enum: [low, high, max]
+          default: low
     TranslationRequest:
       type: object
       required: [block_ids, target_language]

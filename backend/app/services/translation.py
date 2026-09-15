@@ -8,6 +8,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -19,6 +20,10 @@ from app.services.documents import DocumentStore, StoredBlock
 
 logger = logging.getLogger(__name__)
 
+DEEPSEEK_HOST = "api.deepseek.com"
+DEEPSEEK_FLASH_MODEL = "deepseek-flash"
+REASONING_EFFORT_VALUES = ("low", "high", "max")
+
 
 @dataclass(frozen=True)
 class ProviderSettings:
@@ -26,6 +31,8 @@ class ProviderSettings:
     api_key: str
     model: str
     timeout_seconds: float
+    reasoning_enabled: bool
+    reasoning_effort: str
 
 
 @dataclass(frozen=True)
@@ -36,6 +43,22 @@ class TranslationCacheKey:
     target_language: str
     provider_base_url: str
     provider_model: str
+    reasoning_enabled: bool
+    reasoning_effort: str
+
+
+@dataclass(frozen=True)
+class ProviderCapabilities:
+    supports_reasoning: bool
+    supports_reasoning_effort: bool
+    reasoning_effort_values: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ProviderTestResult:
+    model: str
+    message: str
+    capabilities: ProviderCapabilities
 
 
 @dataclass(frozen=True)
@@ -217,12 +240,12 @@ class TranslationService:
                         "Authorization": f"Bearer {provider.api_key}",
                         "Content-Type": "application/json",
                     },
-                    json={
-                        "model": provider.model,
-                        "messages": messages,
-                        "max_tokens": self.settings.llm_max_tokens,
-                        "stream": True,
-                    },
+                    json=self._provider_payload(
+                        provider,
+                        messages,
+                        self._request_max_tokens(provider),
+                        stream=True,
+                    ),
                 ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
@@ -372,11 +395,13 @@ class TranslationService:
             target_language=target_language.strip(),
             provider_base_url=provider.base_url.rstrip("/"),
             provider_model=provider.model,
+            reasoning_enabled=provider.reasoning_enabled,
+            reasoning_effort=provider.reasoning_effort,
         )
 
     async def test_provider(
         self, provider_override: Optional[ProviderConfig]
-    ) -> tuple[str, str]:
+    ) -> ProviderTestResult:
         provider = self._resolve_provider(provider_override)
         messages = [
             {
@@ -389,7 +414,11 @@ class TranslationService:
             timeout=httpx.Timeout(provider.timeout_seconds)
         ) as client:
             content = await self._chat_completion(client, provider, messages)
-        return provider.model, content
+        return ProviderTestResult(
+            model=provider.model,
+            message=content,
+            capabilities=self.provider_capabilities(provider),
+        )
 
     def _resolve_provider(
         self, provider_override: Optional[ProviderConfig]
@@ -409,17 +438,56 @@ class TranslationService:
             if override and override.timeout_seconds
             else self.settings.llm_timeout_seconds
         )
+        requested_reasoning = bool(
+            override.reasoning_enabled if override else False
+        )
+        requested_effort = (
+            override.reasoning_effort
+            if override and override.reasoning_effort
+            else "low"
+        )
         if not base_url or not api_key or not model:
             raise ApiError(
                 ErrorCode.PROVIDER_NOT_CONFIGURED,
                 "Translation provider configuration is incomplete.",
             )
+        capabilities = self._capabilities_for_provider(base_url, model)
         return ProviderSettings(
             base_url=base_url.rstrip("/"),
             api_key=api_key,
             model=model,
             timeout_seconds=timeout_seconds,
+            reasoning_enabled=(
+                requested_reasoning and capabilities.supports_reasoning
+            ),
+            reasoning_effort=(
+                requested_effort
+                if capabilities.supports_reasoning_effort
+                else "low"
+            ),
         )
+
+    @staticmethod
+    def _capabilities_for_provider(
+        base_url: str, model: str
+    ) -> ProviderCapabilities:
+        hostname = (urlparse(base_url).hostname or "").lower()
+        if hostname == DEEPSEEK_HOST and model == DEEPSEEK_FLASH_MODEL:
+            return ProviderCapabilities(
+                supports_reasoning=True,
+                supports_reasoning_effort=True,
+                reasoning_effort_values=REASONING_EFFORT_VALUES,
+            )
+        return ProviderCapabilities(
+            supports_reasoning=False,
+            supports_reasoning_effort=False,
+            reasoning_effort_values=(),
+        )
+
+    def provider_capabilities(
+        self, provider: ProviderSettings
+    ) -> ProviderCapabilities:
+        return self._capabilities_for_provider(provider.base_url, provider.model)
 
     async def _chat_completion(
         self,
@@ -431,7 +499,7 @@ class TranslationService:
         if not endpoint.endswith("/chat/completions"):
             endpoint = f"{endpoint}/chat/completions"
 
-        max_tokens = self.settings.llm_max_tokens
+        max_tokens = self._request_max_tokens(provider)
         for attempt in range(2):
             started = time.perf_counter()
             try:
@@ -441,11 +509,9 @@ class TranslationService:
                         "Authorization": f"Bearer {provider.api_key}",
                         "Content-Type": "application/json",
                     },
-                    json={
-                        "model": provider.model,
-                        "messages": messages,
-                        "max_tokens": max_tokens,
-                    },
+                    json=self._provider_payload(
+                        provider, messages, max_tokens, stream=False
+                    ),
                 )
                 response.raise_for_status()
                 payload = response.json()
@@ -471,7 +537,9 @@ class TranslationService:
                 ) from exc
 
             elapsed_seconds = time.perf_counter() - started
-            self._log_provider_response(payload, elapsed_seconds, attempt + 1)
+            self._log_provider_response(
+                payload, elapsed_seconds, attempt + 1, provider
+            )
             try:
                 return self._extract_content(payload)
             except ApiError as exc:
@@ -480,7 +548,7 @@ class TranslationService:
                     and attempt == 0
                 ):
                     max_tokens = max(
-                        self.settings.llm_retry_max_tokens,
+                        self._retry_max_tokens(provider),
                         max_tokens + 1024,
                     )
                     continue
@@ -491,16 +559,61 @@ class TranslationService:
             "The Provider output was truncated after retry. Increase LLM_MAX_TOKENS or shorten the paragraph.",
         )
 
+    def _request_max_tokens(self, provider: ProviderSettings) -> int:
+        if provider.reasoning_enabled:
+            return self.settings.llm_max_tokens * 4
+        return self.settings.llm_max_tokens
+
+    def _retry_max_tokens(self, provider: ProviderSettings) -> int:
+        if provider.reasoning_enabled:
+            return self.settings.llm_retry_max_tokens * 4
+        return self.settings.llm_retry_max_tokens
+
+    def _provider_payload(
+        self,
+        provider: ProviderSettings,
+        messages: List[dict[str, Any]],
+        max_tokens: int,
+        stream: bool,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "model": provider.model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+        }
+        capabilities = self.provider_capabilities(provider)
+        if capabilities.supports_reasoning:
+            payload["thinking"] = {
+                "type": "enabled" if provider.reasoning_enabled else "disabled"
+            }
+        if capabilities.supports_reasoning_effort:
+            payload["reasoning_effort"] = provider.reasoning_effort
+        if stream:
+            payload["stream"] = True
+        return payload
+
     @staticmethod
     def _log_provider_response(
-        payload: Any, elapsed_seconds: float, attempt: int
+        payload: Any,
+        elapsed_seconds: float,
+        attempt: int,
+        provider: ProviderSettings,
     ) -> None:
         finish_reason = None
         content_type = type(None).__name__
         has_reasoning_content = False
         usage = None
+        reasoning_tokens = None
+        completion_tokens = None
         if isinstance(payload, dict):
             usage = payload.get("usage")
+            if isinstance(usage, dict):
+                completion_tokens = usage.get("completion_tokens")
+                details = usage.get("completion_tokens_details")
+                if isinstance(details, dict):
+                    reasoning_tokens = details.get("reasoning_tokens")
+                if reasoning_tokens is None:
+                    reasoning_tokens = usage.get("reasoning_tokens")
             choices = payload.get("choices")
             if isinstance(choices, list) and choices:
                 choice = choices[0]
@@ -513,10 +626,13 @@ class TranslationService:
                             message.get("reasoning_content")
                         )
         logger.info(
-            "Provider response attempt=%s finish_reason=%s usage=%s content_type=%s has_reasoning_content=%s elapsed_seconds=%.3f",
+            "Provider response attempt=%s reasoning_enabled=%s reasoning_effort=%s reasoning_tokens=%s completion_tokens=%s finish_reason=%s content_type=%s has_reasoning_content=%s elapsed_seconds=%.3f",
             attempt,
+            provider.reasoning_enabled,
+            provider.reasoning_effort,
+            reasoning_tokens,
+            completion_tokens,
             finish_reason,
-            usage,
             content_type,
             has_reasoning_content,
             elapsed_seconds,

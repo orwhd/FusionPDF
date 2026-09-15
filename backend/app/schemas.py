@@ -11,6 +11,8 @@ class ProviderConfig(BaseModel):
     api_key: Optional[str] = Field(default=None, min_length=1, max_length=8192)
     model: Optional[str] = Field(default=None, min_length=1, max_length=256)
     timeout_seconds: Optional[float] = Field(default=None, gt=0, le=600)
+    reasoning_enabled: Optional[bool] = False
+    reasoning_effort: Optional[Literal["low", "high", "max"]] = "low"
 
 
 class DocumentResponse(BaseModel):
@@ -66,6 +68,9 @@ class ProviderTestResponse(BaseModel):
     ok: bool
     model: str
     message: str
+    supports_reasoning: bool
+    supports_reasoning_effort: bool
+    reasoning_effort_values: List[Literal["low", "high", "max"]]
 
 
 class HealthResponse(BaseModel):

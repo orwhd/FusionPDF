@@ -129,5 +129,14 @@ async def test_provider(
     payload: ProviderTestRequest, request: Request
 ) -> ProviderTestResponse:
     services = _services(request)
-    model, message = await services.translation.test_provider(payload.provider)
-    return ProviderTestResponse(ok=True, model=model, message=message)
+    result = await services.translation.test_provider(payload.provider)
+    return ProviderTestResponse(
+        ok=True,
+        model=result.model,
+        message=result.message,
+        supports_reasoning=result.capabilities.supports_reasoning,
+        supports_reasoning_effort=result.capabilities.supports_reasoning_effort,
+        reasoning_effort_values=list(
+            result.capabilities.reasoning_effort_values
+        ),
+    )
