@@ -164,6 +164,18 @@ components:
             - type: 'null'
         code:
           type: string
+          enum:
+            - invalid_request
+            - document_not_found
+            - document_expired
+            - block_not_found
+            - provider_not_configured
+            - provider_timeout
+            - provider_request_failed
+            - provider_output_truncated
+            - provider_empty_content
+            - provider_invalid_response
+            - internal_error
         message:
           type: string
     ErrorResponse:

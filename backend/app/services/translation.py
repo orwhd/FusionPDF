@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, List, Optional
 
@@ -13,6 +15,9 @@ from app.config import Settings
 from app.errors import ApiError, ErrorCode
 from app.schemas import ProviderConfig, TranslationItem
 from app.services.documents import DocumentStore, StoredBlock
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -426,50 +431,96 @@ class TranslationService:
         if not endpoint.endswith("/chat/completions"):
             endpoint = f"{endpoint}/chat/completions"
 
-        try:
-            response = await client.post(
-                endpoint,
-                headers={
-                    "Authorization": f"Bearer {provider.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": provider.model,
-                    "messages": messages,
-                    "max_tokens": self.settings.llm_max_tokens,
-                },
-            )
-            response.raise_for_status()
-            content = self._extract_content(response.json())
-        except httpx.TimeoutException as exc:
-            raise ApiError(
-                ErrorCode.PROVIDER_TIMEOUT, "The translation provider timed out."
-            ) from exc
-        except httpx.HTTPStatusError as exc:
-            detail = exc.response.text[:500] if exc.response is not None else None
-            raise ApiError(
-                ErrorCode.PROVIDER_REQUEST_FAILED,
-                "The translation provider rejected the request.",
-                detail,
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise ApiError(
-                ErrorCode.PROVIDER_REQUEST_FAILED,
-                "The translation provider request failed.",
-                str(exc),
-            ) from exc
-        except (KeyError, IndexError, TypeError, ValueError) as exc:
-            raise ApiError(
-                ErrorCode.PROVIDER_REQUEST_FAILED,
-                "The translation provider returned an invalid response.",
-            ) from exc
+        max_tokens = self.settings.llm_max_tokens
+        for attempt in range(2):
+            started = time.perf_counter()
+            try:
+                response = await client.post(
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {provider.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": provider.model,
+                        "messages": messages,
+                        "max_tokens": max_tokens,
+                    },
+                )
+                response.raise_for_status()
+                payload = response.json()
+            except httpx.TimeoutException as exc:
+                raise ApiError(
+                    ErrorCode.PROVIDER_TIMEOUT,
+                    "The translation provider timed out.",
+                ) from exc
+            except httpx.HTTPStatusError as exc:
+                raise ApiError(
+                    ErrorCode.PROVIDER_REQUEST_FAILED,
+                    "The translation provider rejected the request.",
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise ApiError(
+                    ErrorCode.PROVIDER_REQUEST_FAILED,
+                    "The translation provider request failed.",
+                ) from exc
+            except ValueError as exc:
+                raise ApiError(
+                    ErrorCode.PROVIDER_INVALID_RESPONSE,
+                    "The Provider response structure could not be parsed.",
+                ) from exc
 
-        if not content:
-            raise ApiError(
-                ErrorCode.PROVIDER_REQUEST_FAILED,
-                "The translation provider returned an empty response.",
-            )
-        return content
+            elapsed_seconds = time.perf_counter() - started
+            self._log_provider_response(payload, elapsed_seconds, attempt + 1)
+            try:
+                return self._extract_content(payload)
+            except ApiError as exc:
+                if (
+                    exc.code == ErrorCode.PROVIDER_OUTPUT_TRUNCATED
+                    and attempt == 0
+                ):
+                    max_tokens = max(
+                        self.settings.llm_retry_max_tokens,
+                        max_tokens + 1024,
+                    )
+                    continue
+                raise
+
+        raise ApiError(
+            ErrorCode.PROVIDER_OUTPUT_TRUNCATED,
+            "The Provider output was truncated after retry. Increase LLM_MAX_TOKENS or shorten the paragraph.",
+        )
+
+    @staticmethod
+    def _log_provider_response(
+        payload: Any, elapsed_seconds: float, attempt: int
+    ) -> None:
+        finish_reason = None
+        content_type = type(None).__name__
+        has_reasoning_content = False
+        usage = None
+        if isinstance(payload, dict):
+            usage = payload.get("usage")
+            choices = payload.get("choices")
+            if isinstance(choices, list) and choices:
+                choice = choices[0]
+                if isinstance(choice, dict):
+                    finish_reason = choice.get("finish_reason")
+                    message = choice.get("message")
+                    if isinstance(message, dict):
+                        content_type = type(message.get("content")).__name__
+                        has_reasoning_content = bool(
+                            message.get("reasoning_content")
+                        )
+        logger.info(
+            "Provider response attempt=%s finish_reason=%s usage=%s content_type=%s has_reasoning_content=%s elapsed_seconds=%.3f",
+            attempt,
+            finish_reason,
+            usage,
+            content_type,
+            has_reasoning_content,
+            elapsed_seconds,
+        )
 
     @staticmethod
     def _translation_messages(
@@ -510,13 +561,64 @@ class TranslationService:
 
     @staticmethod
     def _extract_content(payload: Any) -> str:
-        content = payload["choices"][0]["message"]["content"]
+        if not isinstance(payload, dict):
+            raise ApiError(
+                ErrorCode.PROVIDER_INVALID_RESPONSE,
+                "The Provider response structure could not be parsed.",
+            )
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise ApiError(
+                ErrorCode.PROVIDER_INVALID_RESPONSE,
+                "The Provider response structure could not be parsed.",
+            )
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            raise ApiError(
+                ErrorCode.PROVIDER_INVALID_RESPONSE,
+                "The Provider response structure could not be parsed.",
+            )
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            raise ApiError(
+                ErrorCode.PROVIDER_INVALID_RESPONSE,
+                "The Provider response structure could not be parsed.",
+            )
+
+        finish_reason = choice.get("finish_reason")
+        if finish_reason == "length":
+            raise ApiError(
+                ErrorCode.PROVIDER_OUTPUT_TRUNCATED,
+                "The Provider output was truncated by max_tokens. Increase LLM_MAX_TOKENS or shorten the paragraph.",
+            )
+
+        content = message.get("content")
         if isinstance(content, str):
-            return content.strip()
+            text = content.strip()
+            if text:
+                return text
+            raise ApiError(
+                ErrorCode.PROVIDER_EMPTY_CONTENT,
+                "The Provider returned no final translation content.",
+            )
         if isinstance(content, list):
             parts = []
             for item in content:
                 if isinstance(item, dict) and isinstance(item.get("text"), str):
                     parts.append(item["text"])
-            return "".join(parts).strip()
-        raise ValueError("Unsupported chat completion content")
+            text = "".join(parts).strip()
+            if text:
+                return text
+            raise ApiError(
+                ErrorCode.PROVIDER_EMPTY_CONTENT,
+                "The Provider returned no final translation content.",
+            )
+        if content is None:
+            raise ApiError(
+                ErrorCode.PROVIDER_EMPTY_CONTENT,
+                "The Provider returned no final translation content.",
+            )
+        raise ApiError(
+            ErrorCode.PROVIDER_INVALID_RESPONSE,
+            "The Provider response structure could not be parsed.",
+        )

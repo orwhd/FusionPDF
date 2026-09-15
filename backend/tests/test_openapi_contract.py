@@ -52,3 +52,11 @@ def test_runtime_paths_match_stable_contract(tmp_path: Path) -> None:
     )
 
     assert set(app.openapi()["paths"]) == set(contract["paths"])
+    error_codes = contract["components"]["schemas"]["ErrorResponse"]["properties"][
+        "error"
+    ]["properties"]["code"]["enum"]
+    assert {
+        "provider_output_truncated",
+        "provider_empty_content",
+        "provider_invalid_response",
+    }.issubset(error_codes)

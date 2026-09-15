@@ -66,6 +66,7 @@ class Settings:
     llm_model: str
     llm_timeout_seconds: float
     llm_max_tokens: int
+    llm_retry_max_tokens: int
     llm_max_concurrency: int
     cors_origins: Tuple[str, ...]
     cors_origin_regex: Optional[str]
@@ -117,6 +118,7 @@ class Settings:
             llm_model=values.get("LLM_MODEL", "").strip(),
             llm_timeout_seconds=_env_float(values, "LLM_TIMEOUT_SECONDS", 90.0),
             llm_max_tokens=_env_int(values, "LLM_MAX_TOKENS", 2048),
+            llm_retry_max_tokens=_env_int(values, "LLM_RETRY_MAX_TOKENS", 4096),
             llm_max_concurrency=_env_int(values, "LLM_MAX_CONCURRENCY", 3),
             cors_origins=_env_csv(
                 values, "CORS_ALLOW_ORIGINS", "http://localhost:4173"

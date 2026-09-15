@@ -356,6 +356,9 @@ components:
                 - provider_not_configured
                 - provider_timeout
                 - provider_request_failed
+                - provider_output_truncated
+                - provider_empty_content
+                - provider_invalid_response
                 - internal_error
             message:
               type: string

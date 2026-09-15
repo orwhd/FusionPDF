@@ -17,6 +17,9 @@ class ErrorCode(str, Enum):
     PROVIDER_NOT_CONFIGURED = "provider_not_configured"
     PROVIDER_TIMEOUT = "provider_timeout"
     PROVIDER_REQUEST_FAILED = "provider_request_failed"
+    PROVIDER_OUTPUT_TRUNCATED = "provider_output_truncated"
+    PROVIDER_EMPTY_CONTENT = "provider_empty_content"
+    PROVIDER_INVALID_RESPONSE = "provider_invalid_response"
     INTERNAL_ERROR = "internal_error"
 
 
@@ -33,6 +36,9 @@ STATUS_BY_CODE: Dict[ErrorCode, int] = {
     ErrorCode.PROVIDER_NOT_CONFIGURED: 400,
     ErrorCode.PROVIDER_TIMEOUT: 504,
     ErrorCode.PROVIDER_REQUEST_FAILED: 502,
+    ErrorCode.PROVIDER_OUTPUT_TRUNCATED: 502,
+    ErrorCode.PROVIDER_EMPTY_CONTENT: 502,
+    ErrorCode.PROVIDER_INVALID_RESPONSE: 502,
     ErrorCode.INTERNAL_ERROR: 500,
 }
 

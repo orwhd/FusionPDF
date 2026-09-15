@@ -133,6 +133,9 @@ file=<paper.pdf>
 | `provider_not_configured` | 400 | 展开设置面板，要求补全 URL/API/Model |
 | `provider_timeout` | 504 | 提示模型超时，可重试 |
 | `provider_request_failed` | 502 | 提示模型配置或上游服务异常 |
+| `provider_output_truncated` | 502 | Provider 输出被 max_tokens 截断；提高 LLM_MAX_TOKENS 或缩短段落 |
+| `provider_empty_content` | 502 | Provider 没有返回最终文本；检查模型和响应格式 |
+| `provider_invalid_response` | 502 | Provider 响应结构无法解析；检查兼容接口 |
 
 ## 7. 运行配置
 
@@ -142,6 +145,8 @@ file=<paper.pdf>
 - `LAYOUT_MODEL_NAME`：默认 `PP-DocLayout_plus-L`。PicoDet 仅作为实验配置，因两段 PDF 正文漏检，不建议作为默认模型。
 - `LAYOUT_CONFIDENCE_THRESHOLD`：默认 `0.6`。PicoDet 实验配置可使用 `0.4`，但不能解决完整段落召回问题。
 - `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`：服务端默认模型；如前端每次传 `provider`，可留空。
+- `LLM_MAX_TOKENS`：首次 Provider 请求上限；`LLM_RETRY_MAX_TOKENS`：检测到 `finish_reason=length` 后一次性重试的上限。
+- Provider 日志只记录 `finish_reason`、usage、content 类型、是否存在 reasoning_content 和响应耗时，不记录 Key、Authorization、全文或 reasoning 内容。
 - `CORS_ALLOW_ORIGIN_REGEX`：默认接受标准 32 位 Chrome 扩展 ID。
 - `MAX_UPLOAD_MB`、`SESSION_TTL_SECONDS`：上传限制和会话有效期。
 
