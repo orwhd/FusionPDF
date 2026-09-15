@@ -4,6 +4,7 @@ import test from "node:test";
 
 const html = readFileSync(new URL("../reader.html", import.meta.url), "utf8");
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
 
 test("formula switch is permanently disabled", () => {
   const formula = html.match(/<button[\s\S]*?id="formulaSwitch"[\s\S]*?<\/button>/)?.[0] || "";
@@ -62,4 +63,12 @@ test("advanced settings expose reasoning controls with unsupported defaults", ()
     html,
     /Open Advanced Settings to enable reasoning for better accuracy, but slower translation\./,
   );
+});
+
+test("provider construction and capability updates share the app integration path", () => {
+  assert.match(app, /buildProviderRequestConfig\(\{/);
+  assert.match(app, /capabilities:\s*modelCapabilities/);
+  assert.match(app, /advancedSettings/);
+  assert.match(app, /applyModelCapabilities\(result\)/);
+  assert.ok((app.match(/translationCache\.clear\(\)/g) || []).length >= 3);
 });

@@ -12,6 +12,10 @@ import {
   translationLineHeightFor,
 } from "./preferences-storage.js";
 import { createProviderStorage } from "./provider-storage.js";
+import {
+  buildProviderCacheSignature,
+  buildProviderRequestConfig,
+} from "./provider-request.js";
 import { createSingleFlight } from "./single-flight.js";
 
 const app = document.querySelector("#app");
@@ -203,32 +207,17 @@ function getPageCount() {
 }
 
 function buildProviderOverride() {
-  const baseUrl = endpointInput.value.trim();
-  const apiKey = apiKeyInput.value.trim();
-  const model = modelInput.value.trim();
-
-  if (!baseUrl && !apiKey && !model) {
-    return null;
-  }
-
-  return {
-    ...(baseUrl ? { base_url: baseUrl } : {}),
-    ...(apiKey ? { api_key: apiKey } : {}),
-    ...(model ? { model } : {}),
-  };
+  return buildProviderRequestConfig({
+    baseUrl: endpointInput.value.trim(),
+    apiKey: apiKeyInput.value.trim(),
+    model: modelInput.value.trim(),
+    capabilities: modelCapabilities,
+    advancedSettings,
+  });
 }
 
 function providerCacheSignature() {
-  const provider = buildProviderOverride();
-  if (!provider) {
-    return "server-default";
-  }
-
-  return [
-    provider.base_url || "server-url",
-    provider.model || "server-model",
-    provider.api_key ? "custom-key" : "server-key",
-  ].join("|");
+  return buildProviderCacheSignature(buildProviderOverride());
 }
 
 async function persistProviderSettings() {
@@ -314,11 +303,13 @@ async function restoreAdvancedSettings() {
 
 function resetModelCapabilities() {
   modelCapabilities = { ...DEFAULT_MODEL_CAPABILITIES };
+  translationCache.clear();
   refreshReasoningControls();
 }
 
 function applyModelCapabilities(payload) {
   modelCapabilities = normalizeModelCapabilities(payload);
+  translationCache.clear();
   refreshReasoningControls();
   void maybeShowReasoningSuggestion();
 }
@@ -1052,6 +1043,7 @@ reasoningSwitch.addEventListener("click", () => {
 
   advancedSettings.reasoningEnabled = !advancedSettings.reasoningEnabled;
   advancedSettings.reasoningTouched = true;
+  translationCache.clear();
   refreshReasoningControls();
   void persistAdvancedSettings();
 });
@@ -1075,6 +1067,7 @@ thinkingEffortSelect.addEventListener("change", () => {
     return;
   }
   advancedSettings.thinkingEffort = thinkingEffortSelect.value;
+  translationCache.clear();
   void persistAdvancedSettings();
 });
 
