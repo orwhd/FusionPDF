@@ -22,7 +22,9 @@ test("remember control follows model input and keeps accessible label", () => {
 });
 
 test("translation bubble uses compact text with preserved line breaks", () => {
+  const bubble = css.match(/\.translation-bubble \{([\s\S]*?)\}/)?.[1] || "";
   const block = css.match(/\.translation-bubble p \{([\s\S]*?)\}/)?.[1] || "";
+  assert.match(bubble, /padding:\s*18px 24px 12px/);
   assert.match(block, /font-size:\s*var\(--translation-bubble-font-size\)/);
   assert.match(block, /line-height:\s*var\(--translation-bubble-line-height\)/);
   assert.match(block, /white-space:\s*pre-wrap/);
@@ -45,5 +47,19 @@ test("welcome copy states FusionPDF does not take over default PDF handling", ()
   assert.match(
     html,
     /Chrome keeps your default PDF opening behavior\. FusionPDF only opens PDFs you explicitly choose\./,
+  );
+});
+
+test("advanced settings expose reasoning controls with unsupported defaults", () => {
+  assert.match(html, />Advanced Settings</);
+  assert.match(html, /id="reasoningSwitch"/);
+  assert.match(html, /aria-disabled="true"/);
+  assert.match(html, /id="thinkingEffortSelect"/);
+  for (const effort of ["low", "high", "max"]) {
+    assert.match(html, new RegExp(`<option value="${effort}">`));
+  }
+  assert.match(
+    html,
+    /Open Advanced Settings to enable reasoning for better accuracy, but slower translation\./,
   );
 });

@@ -79,6 +79,18 @@ test("maps provider timeout and unconfigured messages", () => {
     errorMessageFor(new ApiError("provider_not_configured")),
     "Configure a translation API to continue.",
   );
+  assert.equal(
+    errorMessageFor(new ApiError("provider_output_truncated")),
+    "The translation exceeded the model token limit. Open Advanced Settings, turn off reasoning, or lower Thinking effort and retry.",
+  );
+  assert.equal(
+    errorMessageFor(new ApiError("provider_empty_content")),
+    "The model returned no translatable content. Try again.",
+  );
+  assert.equal(
+    errorMessageFor(new ApiError("provider_invalid_response")),
+    "The model returned an invalid response. Check model compatibility.",
+  );
 });
 
 test("maps provider timeout responses from the contract", async () => {

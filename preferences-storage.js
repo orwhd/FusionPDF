@@ -1,7 +1,15 @@
 export const DEFAULT_TRANSLATION_FONT_SIZE = 12;
 export const TRANSLATION_FONT_SIZES = [12, 14, 16, 18];
+export const THINKING_EFFORT_VALUES = ["low", "high", "max"];
+export const DEFAULT_ADVANCED_SETTINGS = Object.freeze({
+  reasoningEnabled: false,
+  thinkingEffort: "low",
+  reasoningTouched: false,
+  reasoningHintSeen: false,
+});
 
 const TRANSLATION_FONT_SIZE_KEY = "fusionpdf.translationFontSize";
+const ADVANCED_SETTINGS_KEY = "fusionpdf.advancedSettings";
 
 export function createPreferenceStorage({
   chromeStorage = globalThis.chrome?.storage?.local,
@@ -41,6 +49,33 @@ export function createPreferenceStorage({
         // Preference persistence must not block the reader.
       }
     },
+
+    async loadAdvancedSettings() {
+      if (!extensionStorageAvailable) {
+        return { ...DEFAULT_ADVANCED_SETTINGS };
+      }
+
+      try {
+        const stored = await chromeStorage.get(ADVANCED_SETTINGS_KEY);
+        return normalizeAdvancedSettings(stored?.[ADVANCED_SETTINGS_KEY]);
+      } catch {
+        return { ...DEFAULT_ADVANCED_SETTINGS };
+      }
+    },
+
+    async saveAdvancedSettings(settings) {
+      if (!extensionStorageAvailable) {
+        return;
+      }
+
+      try {
+        await chromeStorage.set({
+          [ADVANCED_SETTINGS_KEY]: normalizeAdvancedSettings(settings),
+        });
+      } catch {
+        // Preference persistence must not block the reader.
+      }
+    },
   };
 }
 
@@ -53,4 +88,15 @@ export function normalizeTranslationFontSize(value) {
 
 export function translationLineHeightFor(fontSize) {
   return normalizeTranslationFontSize(fontSize) + 6;
+}
+
+export function normalizeAdvancedSettings(settings = {}) {
+  return {
+    reasoningEnabled: settings.reasoningEnabled === true,
+    thinkingEffort: THINKING_EFFORT_VALUES.includes(settings.thinkingEffort)
+      ? settings.thinkingEffort
+      : DEFAULT_ADVANCED_SETTINGS.thinkingEffort,
+    reasoningTouched: settings.reasoningTouched === true,
+    reasoningHintSeen: settings.reasoningHintSeen === true,
+  };
 }

@@ -91,6 +91,34 @@ input:focus-visible,
   background: var(--surface-variant);
 }
 
+.reasoning-suggestion {
+  position: absolute;
+  z-index: 20;
+  top: 6px;
+  left: 50%;
+  width: min(564px, calc(100vw - 760px));
+  min-width: 280px;
+  max-height: 40px;
+  padding: 4px 12px;
+  border-radius: 12px;
+  opacity: 0;
+  background: var(--surface-container);
+  box-shadow: var(--shadow-1);
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  transform: translate(-50%, -4px);
+  transition:
+    opacity 300ms ease-out,
+    transform 300ms ease-out;
+}
+
+.reasoning-suggestion.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
 .document-actions {
   position: absolute;
   top: 0;
@@ -267,7 +295,8 @@ input:focus-visible,
   left: 0;
   width: 312px;
   height: 634px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--surface-container-high);
   transform-origin: top left;
   clip-path: inset(0 0 0 0);
@@ -320,6 +349,59 @@ input:focus-visible,
   background: transparent;
   color: var(--on-surface);
   font: inherit;
+}
+
+.select-row select[aria-disabled="true"],
+.select-row select:disabled {
+  cursor: not-allowed;
+  opacity: 0.38;
+}
+
+.advanced-settings {
+  position: relative;
+  width: 312px;
+}
+
+.advanced-settings-toggle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 312px;
+  height: 56px;
+  padding: 0 16px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--on-surface);
+  font-size: 16px;
+  line-height: 24px;
+  letter-spacing: 0.5px;
+  text-align: left;
+}
+
+.advanced-settings-toggle::after {
+  position: absolute;
+  right: 16px;
+  bottom: 0;
+  left: 16px;
+  height: 1px;
+  background: var(--outline-variant);
+  content: "";
+}
+
+.advanced-settings-toggle svg {
+  width: 24px;
+  height: 24px;
+  fill: currentColor;
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.advanced-settings-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.advanced-settings-panel[hidden] {
+  display: none;
 }
 
 .setting-label,
@@ -406,6 +488,11 @@ input:focus-visible,
 
 .m3-switch:disabled {
   cursor: default;
+  opacity: 0.38;
+}
+
+.m3-switch[aria-disabled="true"] {
+  cursor: not-allowed;
   opacity: 0.38;
 }
 
@@ -912,7 +999,7 @@ input:focus-visible,
   top: 0;
   left: 0;
   width: min(446px, calc(100vw - 16px));
-  padding: 12px 24px;
+  padding: 18px 24px 12px;
   border-radius: 28px;
   opacity: 0;
   pointer-events: none;
@@ -1088,6 +1175,10 @@ input:focus-visible,
   .document-actions {
     right: 16px;
     width: min(520px, calc(100vw - 328px));
+  }
+
+  .reasoning-suggestion {
+    display: none !important;
   }
 
   .sidebar {

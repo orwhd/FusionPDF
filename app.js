@@ -1,6 +1,13 @@
 import { api, errorMessageFor, isDocumentSessionError } from "./api.js";
+import {
+  DEFAULT_MODEL_CAPABILITIES,
+  getReasoningControlState,
+  normalizeModelCapabilities,
+  shouldShowReasoningSuggestion,
+} from "./model-capabilities.js";
 import { getPageMetrics, loadPdf, renderPage } from "./pdf-renderer.js";
 import {
+  DEFAULT_ADVANCED_SETTINGS,
   createPreferenceStorage,
   translationLineHeightFor,
 } from "./preferences-storage.js";
@@ -34,6 +41,11 @@ const endpointInput = document.querySelector("#endpointInput");
 const apiKeyInput = document.querySelector("#apiKeyInput");
 const rememberApiKeySwitch = document.querySelector("#rememberApiKeySwitch");
 const translationFontSizeSelect = document.querySelector("#translationFontSizeSelect");
+const advancedSettingsToggle = document.querySelector("#advancedSettingsToggle");
+const advancedSettingsPanel = document.querySelector("#advancedSettingsPanel");
+const reasoningSwitch = document.querySelector("#reasoningSwitch");
+const thinkingEffortSelect = document.querySelector("#thinkingEffortSelect");
+const reasoningSuggestion = document.querySelector("#reasoningSuggestion");
 const modelInput = document.querySelector("#modelInput");
 const testButton = document.querySelector("#testButton");
 const pointerTranslationLayer = document.querySelector("#pointerTranslationLayer");
@@ -69,6 +81,9 @@ const translationRequests = createSingleFlight();
 const translationCache = new Map();
 const providerStorage = createProviderStorage();
 const preferenceStorage = createPreferenceStorage();
+let advancedSettings = { ...DEFAULT_ADVANCED_SETTINGS };
+let modelCapabilities = { ...DEFAULT_MODEL_CAPABILITIES };
+let reasoningSuggestionTimer;
 
 function delay(milliseconds) {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
@@ -254,6 +269,88 @@ async function restoreTranslationFontSize() {
   applyTranslationFontSize(fontSize);
 }
 
+function setAdvancedSettingsOpen(open, { focusReasoning = false } = {}) {
+  advancedSettingsPanel.hidden = !open;
+  advancedSettingsToggle.setAttribute("aria-expanded", String(open));
+
+  if (open && focusReasoning) {
+    window.requestAnimationFrame(() => {
+      reasoningSwitch.focus();
+      reasoningSwitch.scrollIntoView({ block: "nearest" });
+    });
+  }
+}
+
+function refreshReasoningControls() {
+  const controlState = getReasoningControlState(
+    modelCapabilities,
+    advancedSettings.reasoningEnabled,
+  );
+
+  reasoningSwitch.setAttribute("aria-checked", String(advancedSettings.reasoningEnabled));
+  reasoningSwitch.setAttribute("aria-disabled", String(controlState.reasoningUnsupported));
+  thinkingEffortSelect.setAttribute("aria-disabled", String(controlState.effortUnsupported));
+  thinkingEffortSelect.disabled = controlState.effortDisabled;
+
+  for (const option of thinkingEffortSelect.options) {
+    option.disabled = !controlState.effortValues.includes(option.value);
+  }
+
+  if (!controlState.effortValues.includes(advancedSettings.thinkingEffort)) {
+    advancedSettings.thinkingEffort = controlState.effortValues[0] || "low";
+  }
+  thinkingEffortSelect.value = advancedSettings.thinkingEffort;
+}
+
+async function persistAdvancedSettings() {
+  await preferenceStorage.saveAdvancedSettings(advancedSettings);
+}
+
+async function restoreAdvancedSettings() {
+  advancedSettings = await preferenceStorage.loadAdvancedSettings();
+  thinkingEffortSelect.value = advancedSettings.thinkingEffort;
+  refreshReasoningControls();
+}
+
+function resetModelCapabilities() {
+  modelCapabilities = { ...DEFAULT_MODEL_CAPABILITIES };
+  refreshReasoningControls();
+}
+
+function applyModelCapabilities(payload) {
+  modelCapabilities = normalizeModelCapabilities(payload);
+  refreshReasoningControls();
+  void maybeShowReasoningSuggestion();
+}
+
+function showReasoningUnsupportedNotice() {
+  showNotice(
+    "Reasoning unavailable",
+    "当前模型不支持 reasoning/思考强度切换",
+    "reasoning_unsupported",
+  );
+}
+
+async function maybeShowReasoningSuggestion() {
+  if (!shouldShowReasoningSuggestion(modelCapabilities, advancedSettings)) {
+    return;
+  }
+
+  advancedSettings.reasoningHintSeen = true;
+  await persistAdvancedSettings();
+
+  window.clearTimeout(reasoningSuggestionTimer);
+  reasoningSuggestion.hidden = false;
+  window.requestAnimationFrame(() => reasoningSuggestion.classList.add("is-visible"));
+
+  reasoningSuggestionTimer = window.setTimeout(() => {
+    reasoningSuggestion.classList.remove("is-visible");
+    reasoningSuggestionTimer = window.setTimeout(() => {
+      reasoningSuggestion.hidden = true;
+    }, 320);
+  }, 10000);
+}
+
 function showHome() {
   if (!currentDocument) {
     return;
@@ -314,6 +411,9 @@ function noticeTitleFor(error) {
   const titles = {
     provider_not_configured: "Translation API required",
     provider_timeout: "Translation timed out",
+    provider_output_truncated: "Translation limit reached",
+    provider_empty_content: "No translation returned",
+    provider_invalid_response: "Invalid model response",
     provider_request_failed: "Translation failed",
     invalid_page: "Page unavailable",
     block_not_found: "Text block unavailable",
@@ -631,9 +731,11 @@ async function runProviderTest() {
     const result = await api.testProvider(buildProviderOverride());
     testButton.dataset.state = "success";
     testButton.setAttribute("aria-label", `Connection successful: ${result.model}`);
+    applyModelCapabilities(result);
   } catch (error) {
     testButton.dataset.state = "error";
     testButton.setAttribute("aria-label", errorMessageFor(error));
+    resetModelCapabilities();
     handleApiError(error);
   }
 
@@ -918,14 +1020,17 @@ rememberApiKeySwitch.addEventListener("click", async () => {
 });
 
 endpointInput.addEventListener("input", () => {
+  resetModelCapabilities();
   void persistProviderSettings();
 });
 
 modelInput.addEventListener("input", () => {
+  resetModelCapabilities();
   void persistProviderSettings();
 });
 
 apiKeyInput.addEventListener("change", () => {
+  resetModelCapabilities();
   void persistProviderSettings();
 });
 
@@ -933,6 +1038,44 @@ translationFontSizeSelect.addEventListener("change", () => {
   const fontSize = Number(translationFontSizeSelect.value);
   applyTranslationFontSize(fontSize);
   void preferenceStorage.saveTranslationFontSize(fontSize);
+});
+
+advancedSettingsToggle.addEventListener("click", () => {
+  setAdvancedSettingsOpen(advancedSettingsToggle.getAttribute("aria-expanded") !== "true");
+});
+
+reasoningSwitch.addEventListener("click", () => {
+  if (reasoningSwitch.getAttribute("aria-disabled") === "true") {
+    showReasoningUnsupportedNotice();
+    return;
+  }
+
+  advancedSettings.reasoningEnabled = !advancedSettings.reasoningEnabled;
+  advancedSettings.reasoningTouched = true;
+  refreshReasoningControls();
+  void persistAdvancedSettings();
+});
+
+thinkingEffortSelect.addEventListener("pointerdown", (event) => {
+  if (thinkingEffortSelect.getAttribute("aria-disabled") === "true") {
+    event.preventDefault();
+    showReasoningUnsupportedNotice();
+  }
+});
+
+thinkingEffortSelect.addEventListener("click", (event) => {
+  if (thinkingEffortSelect.getAttribute("aria-disabled") === "true") {
+    event.preventDefault();
+    showReasoningUnsupportedNotice();
+  }
+});
+
+thinkingEffortSelect.addEventListener("change", () => {
+  if (thinkingEffortSelect.getAttribute("aria-disabled") === "true") {
+    return;
+  }
+  advancedSettings.thinkingEffort = thinkingEffortSelect.value;
+  void persistAdvancedSettings();
 });
 
 settingsForm.addEventListener("submit", (event) => {
@@ -949,6 +1092,12 @@ downloadButton.addEventListener("click", downloadCurrentPdf);
 warningTooltip.addEventListener("click", () => {
   setSidebarCollapsed(false);
   setLanguageMenuOpen(false);
+
+  if (warningTooltip.dataset.code === "provider_output_truncated") {
+    setAdvancedSettingsOpen(true, { focusReasoning: true });
+    return;
+  }
+
   apiKeyInput.focus();
 });
 
@@ -1037,6 +1186,7 @@ setLanguageMenuOpen(false);
 restoreSelectedLanguage();
 void restoreProviderSettings();
 void restoreTranslationFontSize();
+void restoreAdvancedSettings();
 
 if (new URLSearchParams(window.location.search).get("view") === "home") {
   currentDocument = {
