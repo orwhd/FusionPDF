@@ -5,11 +5,11 @@ export const DEFAULT_ADVANCED_SETTINGS = Object.freeze({
   reasoningEnabled: false,
   thinkingEffort: "low",
   reasoningTouched: false,
-  reasoningHintSeen: false,
 });
 
 const TRANSLATION_FONT_SIZE_KEY = "fusionpdf.translationFontSize";
 const ADVANCED_SETTINGS_KEY = "fusionpdf.advancedSettings";
+const MODEL_CAPABILITY_SUMMARY_KEY = "fusionpdf.modelCapabilitySummary";
 
 export function createPreferenceStorage({
   chromeStorage = globalThis.chrome?.storage?.local,
@@ -76,6 +76,61 @@ export function createPreferenceStorage({
         // Preference persistence must not block the reader.
       }
     },
+
+    async loadModelCapabilitySummary({ baseUrl, model }) {
+      if (!extensionStorageAvailable) {
+        return null;
+      }
+
+      try {
+        const stored = await chromeStorage.get(MODEL_CAPABILITY_SUMMARY_KEY);
+        return normalizeModelCapabilitySummary(
+          stored?.[MODEL_CAPABILITY_SUMMARY_KEY],
+          { baseUrl, model },
+        );
+      } catch {
+        return null;
+      }
+    },
+
+    async saveModelCapabilitySummary({ baseUrl, model, capabilities }) {
+      if (!extensionStorageAvailable) {
+        return;
+      }
+
+      const summary =
+        baseUrl && model
+          ? {
+              baseUrl,
+              model,
+              supportsReasoning: capabilities.supportsReasoning === true,
+              supportsReasoningEffort: capabilities.supportsReasoningEffort === true,
+              reasoningEffortValues: capabilities.reasoningEffortValues,
+            }
+          : null;
+
+      try {
+        await chromeStorage.set({
+          [MODEL_CAPABILITY_SUMMARY_KEY]: summary,
+        });
+      } catch {
+        // Capability caching must not block the reader.
+      }
+    },
+
+    async clearModelCapabilitySummary() {
+      if (!extensionStorageAvailable) {
+        return;
+      }
+
+      try {
+        await chromeStorage.set({
+          [MODEL_CAPABILITY_SUMMARY_KEY]: null,
+        });
+      } catch {
+        // Capability caching must not block the reader.
+      }
+    },
   };
 }
 
@@ -97,6 +152,33 @@ export function normalizeAdvancedSettings(settings = {}) {
       ? settings.thinkingEffort
       : DEFAULT_ADVANCED_SETTINGS.thinkingEffort,
     reasoningTouched: settings.reasoningTouched === true,
-    reasoningHintSeen: settings.reasoningHintSeen === true,
+  };
+}
+
+export function normalizeModelCapabilitySummary(summary, { baseUrl, model } = {}) {
+  if (
+    !summary ||
+    summary.baseUrl !== baseUrl ||
+    summary.model !== model
+  ) {
+    return null;
+  }
+
+  const supportsReasoning = summary.supportsReasoning === true;
+  const supportsReasoningEffort =
+    supportsReasoning && summary.supportsReasoningEffort === true;
+  const reasoningEffortValues = Array.isArray(summary.reasoningEffortValues)
+    ? summary.reasoningEffortValues.filter((value) =>
+        THINKING_EFFORT_VALUES.includes(value),
+      )
+    : [];
+
+  return {
+    supportsReasoning,
+    supportsReasoningEffort,
+    reasoningEffortValues:
+      supportsReasoningEffort && reasoningEffortValues.length
+        ? reasoningEffortValues
+        : ["low"],
   };
 }

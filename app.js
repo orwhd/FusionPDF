@@ -1,9 +1,9 @@
 import { api, errorMessageFor, isDocumentSessionError } from "./api.js";
 import {
+  createReasoningSuggestionSession,
   DEFAULT_MODEL_CAPABILITIES,
   getReasoningControlState,
   normalizeModelCapabilities,
-  shouldShowReasoningSuggestion,
 } from "./model-capabilities.js";
 import { getPageMetrics, loadPdf, renderPage } from "./pdf-renderer.js";
 import {
@@ -88,6 +88,7 @@ const preferenceStorage = createPreferenceStorage();
 let advancedSettings = { ...DEFAULT_ADVANCED_SETTINGS };
 let modelCapabilities = { ...DEFAULT_MODEL_CAPABILITIES };
 let reasoningSuggestionTimer;
+const reasoningSuggestionSession = createReasoningSuggestionSession();
 
 function delay(milliseconds) {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
@@ -307,10 +308,47 @@ function resetModelCapabilities() {
   refreshReasoningControls();
 }
 
-function applyModelCapabilities(payload) {
+async function invalidateModelCapabilities() {
+  resetModelCapabilities();
+  await preferenceStorage.clearModelCapabilitySummary();
+}
+
+async function restoreModelCapabilitySummary() {
+  const baseUrl = endpointInput.value.trim();
+  const model = modelInput.value.trim();
+  const summary = await preferenceStorage.loadModelCapabilitySummary({ baseUrl, model });
+
+  if (!summary) {
+    resetModelCapabilities();
+    return;
+  }
+
+  modelCapabilities = normalizeModelCapabilities({
+    supports_reasoning: summary.supportsReasoning,
+    supports_reasoning_effort: summary.supportsReasoningEffort,
+    reasoning_effort_values: summary.reasoningEffortValues,
+  });
+  translationCache.clear();
+  refreshReasoningControls();
+  void maybeShowReasoningSuggestion();
+}
+
+async function initializePreferences() {
+  await restoreProviderSettings();
+  await restoreTranslationFontSize();
+  await restoreAdvancedSettings();
+  await restoreModelCapabilitySummary();
+}
+
+async function applyModelCapabilities(payload) {
   modelCapabilities = normalizeModelCapabilities(payload);
   translationCache.clear();
   refreshReasoningControls();
+  await preferenceStorage.saveModelCapabilitySummary({
+    baseUrl: endpointInput.value.trim(),
+    model: modelInput.value.trim(),
+    capabilities: modelCapabilities,
+  });
   void maybeShowReasoningSuggestion();
 }
 
@@ -322,15 +360,23 @@ function showReasoningUnsupportedNotice() {
   );
 }
 
+function hideReasoningSuggestion() {
+  window.clearTimeout(reasoningSuggestionTimer);
+  reasoningSuggestion.classList.remove("is-visible");
+  reasoningSuggestion.hidden = true;
+}
+
 async function maybeShowReasoningSuggestion() {
-  if (!shouldShowReasoningSuggestion(modelCapabilities, advancedSettings)) {
+  if (
+    !reasoningSuggestionSession.shouldShow(
+      modelCapabilities,
+      advancedSettings,
+    )
+  ) {
     return;
   }
 
-  advancedSettings.reasoningHintSeen = true;
-  await persistAdvancedSettings();
-
-  window.clearTimeout(reasoningSuggestionTimer);
+  reasoningSuggestionSession.markShown();
   reasoningSuggestion.hidden = false;
   window.requestAnimationFrame(() => reasoningSuggestion.classList.add("is-visible"));
 
@@ -722,7 +768,7 @@ async function runProviderTest() {
     const result = await api.testProvider(buildProviderOverride());
     testButton.dataset.state = "success";
     testButton.setAttribute("aria-label", `Connection successful: ${result.model}`);
-    applyModelCapabilities(result);
+    await applyModelCapabilities(result);
   } catch (error) {
     testButton.dataset.state = "error";
     testButton.setAttribute("aria-label", errorMessageFor(error));
@@ -1011,17 +1057,16 @@ rememberApiKeySwitch.addEventListener("click", async () => {
 });
 
 endpointInput.addEventListener("input", () => {
-  resetModelCapabilities();
+  void invalidateModelCapabilities();
   void persistProviderSettings();
 });
 
 modelInput.addEventListener("input", () => {
-  resetModelCapabilities();
+  void invalidateModelCapabilities();
   void persistProviderSettings();
 });
 
 apiKeyInput.addEventListener("change", () => {
-  resetModelCapabilities();
   void persistProviderSettings();
 });
 
@@ -1043,6 +1088,7 @@ reasoningSwitch.addEventListener("click", () => {
 
   advancedSettings.reasoningEnabled = !advancedSettings.reasoningEnabled;
   advancedSettings.reasoningTouched = true;
+  hideReasoningSuggestion();
   translationCache.clear();
   refreshReasoningControls();
   void persistAdvancedSettings();
@@ -1177,9 +1223,7 @@ document.addEventListener("keydown", (event) => {
 setSidebarCollapsed(true);
 setLanguageMenuOpen(false);
 restoreSelectedLanguage();
-void restoreProviderSettings();
-void restoreTranslationFontSize();
-void restoreAdvancedSettings();
+void initializePreferences();
 
 if (new URLSearchParams(window.location.search).get("view") === "home") {
   currentDocument = {

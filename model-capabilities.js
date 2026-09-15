@@ -42,10 +42,36 @@ export function getReasoningControlState(capabilities, reasoningEnabled) {
   };
 }
 
-export function shouldShowReasoningSuggestion(capabilities, settings) {
+export function shouldShowReasoningSuggestion(
+  capabilities,
+  settings,
+  shownThisSession = false,
+) {
   return (
     capabilities?.supportsReasoning === true &&
     settings?.reasoningTouched !== true &&
-    settings?.reasoningHintSeen !== true
+    shownThisSession !== true
   );
+}
+
+export function createReasoningSuggestionSession() {
+  let shownThisSession = false;
+
+  return {
+    shouldShow(capabilities, settings) {
+      return shouldShowReasoningSuggestion(
+        capabilities,
+        settings,
+        shownThisSession,
+      );
+    },
+
+    markShown() {
+      shownThisSession = true;
+    },
+
+    get shownThisSession() {
+      return shownThisSession;
+    },
+  };
 }
