@@ -175,6 +175,12 @@ export function errorMessageFor(error) {
     layout_failed: "Text layout failed for this page.",
     provider_not_configured: "Configure a translation API to continue.",
     provider_timeout: "The translation model timed out. Try again.",
+    provider_output_truncated:
+      "The translation exceeded the model token limit. Open Advanced Settings, turn off reasoning, or lower Thinking effort and retry.",
+    provider_empty_content:
+      "The model returned no translatable content. Try again.",
+    provider_invalid_response:
+      "The model returned an invalid response. Check model compatibility.",
     provider_request_failed: "The translation model rejected the request.",
     request_aborted: "The request was cancelled.",
     internal_error: "The backend returned an unexpected error.",

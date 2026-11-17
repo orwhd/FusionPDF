@@ -47,6 +47,9 @@
             </svg>
           </button>
         </div>
+        <div class="reasoning-suggestion" id="reasoningSuggestion" role="status" hidden>
+          Open Advanced Settings to enable reasoning for better accuracy, but slower translation.
+        </div>
       </header>
 
       <aside class="sidebar is-panel-closed" id="sidebar" aria-label="Translation settings">
@@ -127,8 +130,21 @@
             <span class="m3-divider" aria-hidden="true"></span>
           </label>
 
+          <label class="setting-row input-row" for="modelInput">
+            <span class="field-label">MODEL</span>
+            <input
+              id="modelInput"
+              name="model"
+              type="text"
+              placeholder="input your model here"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <span class="m3-divider" aria-hidden="true"></span>
+          </label>
+
           <div class="setting-row switch-row">
-            <label class="setting-label" for="rememberApiKeySwitch">Remember API key</label>
+            <label class="setting-label" for="rememberApiKeySwitch">Remember</label>
             <button
               class="m3-switch"
               id="rememberApiKeySwitch"
@@ -142,18 +158,59 @@
             <span class="m3-divider" aria-hidden="true"></span>
           </div>
 
-          <label class="setting-row input-row" for="modelInput">
-            <span class="field-label">MODEL</span>
-            <input
-              id="modelInput"
-              name="model"
-              type="text"
-              placeholder="input your model here"
-              autocomplete="off"
-              spellcheck="false"
-            />
+          <label class="setting-row select-row" for="translationFontSizeSelect">
+            <span class="setting-label">Translation font size</span>
+            <select id="translationFontSizeSelect" name="translation-font-size">
+              <option value="12">12px</option>
+              <option value="14">14px</option>
+              <option value="16">16px</option>
+              <option value="18">18px</option>
+            </select>
             <span class="m3-divider" aria-hidden="true"></span>
           </label>
+
+          <section class="advanced-settings">
+            <button
+              class="advanced-settings-toggle"
+              id="advancedSettingsToggle"
+              type="button"
+              aria-expanded="false"
+              aria-controls="advancedSettingsPanel"
+            >
+              <span>Advanced Settings</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41Z" />
+              </svg>
+            </button>
+
+            <div class="advanced-settings-panel" id="advancedSettingsPanel" hidden>
+              <div class="setting-row switch-row">
+                <label class="setting-label" for="reasoningSwitch">Reasoning</label>
+                <button
+                  class="m3-switch"
+                  id="reasoningSwitch"
+                  type="button"
+                  role="switch"
+                  aria-checked="false"
+                  aria-disabled="true"
+                  aria-label="Reasoning"
+                >
+                  <span class="m3-switch-thumb"></span>
+                </button>
+                <span class="m3-divider" aria-hidden="true"></span>
+              </div>
+
+              <label class="setting-row select-row" for="thinkingEffortSelect">
+                <span class="setting-label">Thinking effort</span>
+                <select id="thinkingEffortSelect" name="thinking-effort" aria-disabled="true">
+                  <option value="low">Low</option>
+                  <option value="high">High</option>
+                  <option value="max">Max</option>
+                </select>
+                <span class="m3-divider" aria-hidden="true"></span>
+              </label>
+            </div>
+          </section>
 
           <div class="test-row">
             <button
@@ -233,6 +290,9 @@
               <img src="assets/welcome-underline.svg" alt="" />
             </button>
             <span class="sr-only" id="openPdfHelp">Open a local PDF from your computer.</span>
+            <p class="welcome-default-note">
+              Chrome keeps your default PDF opening behavior. FusionPDF only opens PDFs you explicitly choose.
+            </p>
 
             <div class="welcome-visual" aria-hidden="true">
               <img class="welcome-cursor" src="assets/welcome-cursor.png" alt="" />
