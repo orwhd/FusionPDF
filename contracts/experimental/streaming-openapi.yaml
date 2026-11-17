@@ -1,0 +1,237 @@
+openapi: 3.1.0
+info:
+  title: FusionPDF Experimental Streaming API
+  version: 0.1.0
+  description: |
+    Experimental SSE contract implementing the hidden /api/v2 route. Do not
+    treat this file as part of the stable FusionPDF API. The stable contract
+    is ../openapi.yaml.
+servers:
+  - url: http://127.0.0.1:8000
+    description: Local development
+paths:
+  /api/v2/documents/{document_id}/translations/stream:
+    post:
+      tags: [translations]
+      x-experimental: true
+      x-default-enabled: false
+      x-implemented: true
+      x-implementation: app/api_stream.py
+      x-event-stream-tests: tests/test_streaming.py
+      operationId: streamTextBlockTranslations
+      summary: Stream translation deltas as server-sent events
+      description: |
+        Proposed versioned SSE endpoint. The existing /api/v1 JSON endpoint
+        remains the default and must not be replaced by this experiment.
+
+        The response uses text/event-stream with start, delta, done, and error
+        events. Only a complete successful done event may be written to the
+        final translation cache. Events must not contain API keys,
+        Authorization headers, raw Provider request bodies, or complete user
+        documents.
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranslationRequest'
+      responses:
+        '200':
+          description: Server-sent translation event stream
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-cache
+            X-Accel-Buffering:
+              schema:
+                type: string
+                const: no
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: UTF-8 SSE frames with event name and JSON data.
+        '400':
+          $ref: '#/components/responses/ProviderNotConfigured'
+        '404':
+          $ref: '#/components/responses/BlockOrDocumentNotFound'
+        '410':
+          $ref: '#/components/responses/DocumentExpired'
+        '502':
+          $ref: '#/components/responses/ProviderRequestFailed'
+        '504':
+          $ref: '#/components/responses/ProviderTimeout'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  parameters:
+    DocumentId:
+      name: document_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    ProviderConfig:
+      type: object
+      properties:
+        base_url:
+          type: string
+          format: uri
+        api_key:
+          type: string
+          writeOnly: true
+        model:
+          type: string
+        timeout_seconds:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 600
+        reasoning_enabled:
+          type: boolean
+          default: false
+        reasoning_effort:
+          type: string
+          enum: [low, high, max]
+          default: low
+    TranslationRequest:
+      type: object
+      required: [block_ids, target_language]
+      properties:
+        block_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        target_language:
+          type: string
+        source_language:
+          type: string
+          default: auto
+        provider:
+          $ref: '#/components/schemas/ProviderConfig'
+    StreamStartEvent:
+      type: object
+      required: [type, block_id, target_language]
+      properties:
+        type:
+          type: string
+          const: start
+        block_id:
+          type: string
+          format: uuid
+        target_language:
+          type: string
+    StreamDeltaEvent:
+      type: object
+      required: [type, block_id, text]
+      properties:
+        type:
+          type: string
+          const: delta
+        block_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          description: Incremental translated text; newlines remain in the string.
+    StreamDoneEvent:
+      type: object
+      required: [type, block_id, text, cached]
+      properties:
+        type:
+          type: string
+          const: done
+        block_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          description: Complete translated text. Only this complete value may be cached.
+        cached:
+          type: boolean
+    StreamErrorEvent:
+      type: object
+      required: [type, code, message]
+      properties:
+        type:
+          type: string
+          const: error
+        block_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: 'null'
+        code:
+          type: string
+          enum:
+            - invalid_request
+            - document_not_found
+            - document_expired
+            - block_not_found
+            - provider_not_configured
+            - provider_timeout
+            - provider_request_failed
+            - provider_output_truncated
+            - provider_empty_content
+            - provider_invalid_response
+            - internal_error
+        message:
+          type: string
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details: {}
+  responses:
+    ProviderNotConfigured:
+      description: Provider URL, API key, or model is missing
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BlockOrDocumentNotFound:
+      description: Document or one or more requested blocks do not exist
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DocumentExpired:
+      description: Server-side crop is no longer available
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ProviderRequestFailed:
+      description: Provider request failed or returned invalid data
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ProviderTimeout:
+      description: Provider request timed out
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

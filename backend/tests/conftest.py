@@ -11,6 +11,10 @@ from app.config import Settings
 from app.main import create_app
 from app.schemas import ProviderConfig, TranslationItem
 from app.services.layout import LayoutBlock
+from app.services.translation import (
+    ProviderCapabilities,
+    ProviderTestResult,
+)
 
 
 class FakeLayoutService:
@@ -54,8 +58,16 @@ class FakeTranslationService:
 
     async def test_provider(
         self, provider_override: Optional[ProviderConfig]
-    ) -> tuple[str, str]:
-        return (provider_override.model if provider_override else "test-model", "OK")
+    ) -> ProviderTestResult:
+        return ProviderTestResult(
+            model=provider_override.model if provider_override else "test-model",
+            message="OK",
+            capabilities=ProviderCapabilities(
+                supports_reasoning=False,
+                supports_reasoning_effort=False,
+                reasoning_effort_values=(),
+            ),
+        )
 
     def invalidate_document(self, document_id: str) -> None:
         return None

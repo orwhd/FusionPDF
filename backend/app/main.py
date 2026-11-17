@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import router as api_router
+from app.api_stream import router as stream_router
 from app.config import Settings
 from app.errors import ApiError, ErrorCode
 from app.services import Services
@@ -104,6 +105,7 @@ def create_app(
         allow_headers=["Content-Type"],
     )
     app.include_router(api_router, prefix="/api/v1")
+    app.include_router(stream_router, prefix="/api/v2")
 
     @app.get("/", include_in_schema=False)
     async def root() -> dict[str, str]:

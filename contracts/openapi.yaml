@@ -270,6 +270,13 @@ components:
           type: number
           exclusiveMinimum: 0
           maximum: 600
+        reasoning_enabled:
+          type: boolean
+          default: false
+        reasoning_effort:
+          type: string
+          enum: [low, high, max]
+          default: low
     TranslationRequest:
       type: object
       required: [block_ids, target_language]
@@ -323,7 +330,8 @@ components:
           $ref: '#/components/schemas/ProviderConfig'
     ProviderTestResponse:
       type: object
-      required: [ok, model, message]
+      required:
+        [ok, model, message, supports_reasoning, supports_reasoning_effort, reasoning_effort_values]
       properties:
         ok:
           type: boolean
@@ -333,6 +341,15 @@ components:
         message:
           type: string
           example: OK
+        supports_reasoning:
+          type: boolean
+        supports_reasoning_effort:
+          type: boolean
+        reasoning_effort_values:
+          type: array
+          items:
+            type: string
+            enum: [low, high, max]
     ErrorResponse:
       type: object
       required: [error]
@@ -356,6 +373,9 @@ components:
                 - provider_not_configured
                 - provider_timeout
                 - provider_request_failed
+                - provider_output_truncated
+                - provider_empty_content
+                - provider_invalid_response
                 - internal_error
             message:
               type: string
