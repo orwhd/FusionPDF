@@ -3,21 +3,20 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.errors import ApiError, ErrorCode
 from app.main import create_app
-from app.schemas import ProviderConfig
+from app.services.engine.base import EngineHealth, TranslationTaskInput
 from app.services.layout import LayoutBlock
+from app.services.translation import TranslationService
 
 
 class _FakeLayoutService:
     def analyze(self, document_id, pdf_path, page_numbers, output_dir):
-        crop = output_dir / "stream-block.png"
-        crop.write_bytes(b"png")
         return [
             LayoutBlock(
                 block_id="00000000-0000-4000-8000-000000000001",
@@ -25,9 +24,44 @@ class _FakeLayoutService:
                 label="text",
                 bbox=(20, 30, 200, 80),
                 confidence=0.99,
-                crop_filename=crop.name,
+                text="First line\n- Second item",
+                extraction_mode="native_text",
+                detected_language="en",
             )
         ]
+
+
+class _StreamableEngine:
+    def __init__(self, stream_fn) -> None:
+        self._stream_fn = stream_fn
+        self.calls = 0
+
+    @property
+    def model_id(self) -> str:
+        return "local-stream-gguf"
+
+    @property
+    def is_configured(self) -> bool:
+        return True
+
+    async def ensure_ready(self) -> None:
+        return None
+
+    async def shutdown(self) -> None:
+        return None
+
+    async def health_check(self) -> EngineHealth:
+        return EngineHealth(ok=True, model=self.model_id, message="OK")
+
+    async def stream_translate(
+        self,
+        task: TranslationTaskInput,
+        *,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> AsyncIterator[str]:
+        self.calls += 1
+        async for chunk in self._stream_fn(task, cancel_event):
+            yield chunk
 
 
 def _parse_sse(body: str) -> List[Dict[str, Any]]:
@@ -62,25 +96,26 @@ def _prepare_document(client: TestClient, pdf_bytes: bytes) -> str:
 def test_sse_stream_writes_cache_only_after_done(
     tmp_path: Path, pdf_bytes: bytes
 ) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    app = create_app(settings=settings, layout_service=_FakeLayoutService())
-    translation_service = app.state.services.translation
-
-    async def fake_stream(provider, messages):
+    async def fake_stream(task, cancel_event):
         yield "第一行\n"
         yield "• 第二行"
 
-    translation_service._stream_provider = fake_stream
-    provider = {
-        "base_url": "https://example.com/v1",
-        "api_key": "super-secret-key",
-        "model": "stream-model",
-    }
+    settings = Settings.from_env(
+        {
+            "BACKEND_DATA_DIR": str(tmp_path / "data"),
+            "ENABLE_PAGE_PREFETCH": "false",
+        }
+    )
+    engine = _StreamableEngine(fake_stream)
+    app = create_app(settings=settings, layout_service=_FakeLayoutService())
+    app.state.services.translation = TranslationService(
+        settings, app.state.services.documents, engine=engine
+    )
+
     payload = {
         "block_ids": ["00000000-0000-4000-8000-000000000001"],
         "target_language": "Simplified Chinese",
         "source_language": "auto",
-        "provider": provider,
     }
 
     with TestClient(app) as client:
@@ -101,42 +136,41 @@ def test_sse_stream_writes_cache_only_after_done(
         ]
         assert events[-1]["data"]["text"] == "第一行\n• 第二行"
         assert events[-1]["data"]["cached"] is False
-        assert "super-secret-key" not in response.text
+        assert engine.calls == 1
 
-        async def fail_if_called(provider, messages):
-            raise AssertionError("cached translation should not call the Provider")
-
-        translation_service._perform_translation = fail_if_called
         cached = client.post(
             f"/api/v1/documents/{document_id}/translations",
             json=payload,
         )
         assert cached.status_code == 200
         assert cached.json()["translations"][0]["text"] == "第一行\n• 第二行"
+        assert engine.calls == 1
 
 
 def test_sse_error_does_not_cache_partial_output(
     tmp_path: Path, pdf_bytes: bytes
 ) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    app = create_app(settings=settings, layout_service=_FakeLayoutService())
-    translation_service = app.state.services.translation
-
-    async def failing_stream(provider, messages):
+    async def failing_stream(task, cancel_event):
         yield "partial"
-        raise ApiError(ErrorCode.PROVIDER_TIMEOUT, "The provider timed out.")
+        raise ApiError(ErrorCode.PROVIDER_TIMEOUT, "Local model timed out.")
 
-    translation_service._stream_provider = failing_stream
-    provider = {
-        "base_url": "https://example.com/v1",
-        "api_key": "super-secret-key",
-        "model": "stream-model",
-    }
+    settings = Settings.from_env(
+        {
+            "BACKEND_DATA_DIR": str(tmp_path / "data"),
+            "ENABLE_PAGE_PREFETCH": "false",
+        }
+    )
+    engine = _StreamableEngine(failing_stream)
+    app = create_app(settings=settings, layout_service=_FakeLayoutService())
+    translation_service = TranslationService(
+        settings, app.state.services.documents, engine=engine
+    )
+    app.state.services.translation = translation_service
+
     payload = {
         "block_ids": ["00000000-0000-4000-8000-000000000001"],
         "target_language": "Simplified Chinese",
         "source_language": "auto",
-        "provider": provider,
     }
 
     with TestClient(app) as client:
@@ -149,47 +183,53 @@ def test_sse_error_does_not_cache_partial_output(
         events = _parse_sse(response.text)
         assert [event["event"] for event in events] == ["start", "delta", "error"]
         assert events[-1]["data"]["code"] == "provider_timeout"
-        assert "super-secret-key" not in response.text
-        assert translation_service._cache == {}
+        assert translation_service.scheduler.cache_size == 0
 
 
-def test_stream_cancellation_closes_upstream_without_caching(
+def test_stream_cancellation_aborts_local_engine_without_caching(
     tmp_path: Path, pdf_bytes: bytes
 ) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
+    cancelled = asyncio.Event()
+
+    async def long_stream(task, cancel_event):
+        try:
+            yield "partial"
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise asyncio.CancelledError()
+                await asyncio.sleep(0.02)
+        finally:
+            cancelled.set()
+
+    settings = Settings.from_env(
+        {
+            "BACKEND_DATA_DIR": str(tmp_path / "data"),
+            "ENABLE_PAGE_PREFETCH": "false",
+        }
+    )
+    engine = _StreamableEngine(long_stream)
     app = create_app(settings=settings, layout_service=_FakeLayoutService())
-    translation_service = app.state.services.translation
+    translation_service = TranslationService(
+        settings, app.state.services.documents, engine=engine
+    )
+    app.state.services.translation = translation_service
 
     with TestClient(app) as client:
         document_id = _prepare_document(client, pdf_bytes)
 
     async def scenario() -> None:
-        cancelled = asyncio.Event()
-
-        async def long_stream(provider, messages):
-            try:
-                yield "partial"
-                await asyncio.sleep(60)
-            finally:
-                cancelled.set()
-
-        translation_service._stream_provider = long_stream
         prepared = translation_service.prepare_translation_stream(
             document_id=document_id,
             block_ids=["00000000-0000-4000-8000-000000000001"],
             target_language="Simplified Chinese",
             source_language="auto",
-            provider_override=ProviderConfig(
-                base_url="https://example.com/v1",
-                api_key="secret",
-                model="stream-model",
-            ),
         )
         events = translation_service.stream_translations(prepared)
         assert (await events.__anext__())["type"] == "start"
         assert (await events.__anext__())["type"] == "delta"
         await events.aclose()
-        await asyncio.wait_for(cancelled.wait(), timeout=1)
-        assert translation_service._cache == {}
+        await asyncio.wait_for(cancelled.wait(), timeout=2.0)
+        assert translation_service.scheduler.cache_size == 0
+        await translation_service.shutdown()
 
     asyncio.run(scenario())

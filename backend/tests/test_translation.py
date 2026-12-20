@@ -2,704 +2,368 @@ from __future__ import annotations
 
 import asyncio
 import io
-import json
-import logging
 from pathlib import Path
+from typing import AsyncIterator, List, Optional
 
-import fitz
-import httpx
 import pytest
-from fastapi.testclient import TestClient
 from starlette.datastructures import UploadFile
 
 from app.config import Settings
 from app.errors import ApiError, ErrorCode
-from app.main import create_app
-from app.schemas import ProviderConfig
 from app.services.documents import DocumentStore, StoredBlock
-from app.services.layout import LayoutBlock
-from app.services.translation import ProviderSettings, TranslationService
+from app.services.engine.base import EngineHealth, TranslationTaskInput
+from app.services.engine.llamacpp import LlamaCppEngine
+from app.services.languages import resolve_language
+from app.services.translation import TranslationService
 
 
-def _create_document(store: DocumentStore, pdf_bytes: bytes) -> str:
+class ControllableFakeEngine:
+    def __init__(self) -> None:
+        self.calls: List[str] = []
+        self.aborted_texts: List[str] = []
+        self.block_gates: dict[str, asyncio.Event] = {}
+        self.started_events: dict[str, asyncio.Event] = {}
+
+    @property
+    def model_id(self) -> str:
+        return "fake-local-gguf"
+
+    @property
+    def is_configured(self) -> bool:
+        return True
+
+    async def ensure_ready(self) -> None:
+        return None
+
+    async def shutdown(self) -> None:
+        return None
+
+    async def health_check(self) -> EngineHealth:
+        return EngineHealth(ok=True, model=self.model_id, message="OK")
+
+    async def stream_translate(
+        self,
+        task: TranslationTaskInput,
+        *,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> AsyncIterator[str]:
+        self.calls.append(task.text)
+        started = self.started_events.get(task.text)
+        if started is not None:
+            started.set()
+
+        yield f"[{task.source_language.gemma_code}->{task.target_language.gemma_code}] "
+
+        gate = self.block_gates.get(task.text)
+        if gate is not None:
+            while not gate.is_set():
+                if cancel_event is not None and cancel_event.is_set():
+                    self.aborted_texts.append(task.text)
+                    raise asyncio.CancelledError()
+                await asyncio.sleep(0.01)
+
+        if cancel_event is not None and cancel_event.is_set():
+            self.aborted_texts.append(task.text)
+            raise asyncio.CancelledError()
+
+        yield f"译:{task.text}"
+
+
+async def _seed_document(
+    store: DocumentStore, pdf_bytes: bytes, blocks: List[StoredBlock]
+) -> str:
     upload = UploadFile(filename="paper.pdf", file=io.BytesIO(pdf_bytes))
-    metadata = asyncio.run(store.create_from_upload(upload))
-    document_dir = store.document_dir(metadata.document_id)
-    crop_filename = "block.png"
-    (document_dir / crop_filename).write_bytes(b"png")
-    store.replace_blocks_for_pages(
-        metadata.document_id,
-        [1],
-        [
-            StoredBlock(
-                block_id="00000000-0000-4000-8000-000000000001",
-                page=1,
-                label="text",
-                bbox=[20, 30, 200, 80],
-                confidence=0.99,
-                crop_filename=crop_filename,
-            )
-        ],
-    )
+    metadata = await store.create_from_upload(upload)
+    pages = sorted({b.page for b in blocks})
+    store.replace_blocks_for_pages(metadata.document_id, pages, blocks)
     return metadata.document_id
 
 
-def test_translation_prompt_and_response_preserve_line_breaks() -> None:
-    messages = TranslationService._translation_messages(
-        "image-data", "Simplified Chinese", "English"
-    )
-    system_prompt = messages[0]["content"].lower()
-
-    assert "line breaks" in system_prompt
-    assert "paragraph separation" in system_prompt
-    assert "bullet/list structure" in system_prompt
-    assert "newline characters" in system_prompt
-
-    content = TranslationService._extract_content(
-        {
-            "choices": [
-                {
-                    "message": {
-                        "content": "第一行\n• 第二条\n\n第二段"
-                    }
-                }
-            ]
-        }
-    )
-    assert content == "第一行\n• 第二条\n\n第二段"
-
-
-def test_provider_reasoning_capabilities_are_explicit(tmp_path: Path) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    service = TranslationService(settings, DocumentStore(settings))
-
-    deepseek = service._capabilities_for_provider(
-        "https://api.deepseek.com", "deepseek-flash"
-    )
-    unknown = service._capabilities_for_provider(
-        "https://example.com/v1", "vision-model"
-    )
-
-    assert deepseek.supports_reasoning is True
-    assert deepseek.supports_reasoning_effort is True
-    assert deepseek.reasoning_effort_values == ("low", "high", "max")
-    assert unknown.supports_reasoning is False
-    assert unknown.supports_reasoning_effort is False
-    assert unknown.reasoning_effort_values == ()
-
-
-def test_deepseek_reasoning_payload_and_budget(tmp_path: Path) -> None:
-    settings = Settings.from_env(
-        {
-            "BACKEND_DATA_DIR": str(tmp_path / "data"),
-            "LLM_MAX_TOKENS": "2048",
-            "LLM_RETRY_MAX_TOKENS": "4096",
-        }
-    )
-    service = TranslationService(settings, DocumentStore(settings))
-    provider = service._resolve_provider(
-        ProviderConfig(
-            base_url="https://api.deepseek.com",
-            api_key="secret-key",
-            model="deepseek-flash",
-            reasoning_enabled=True,
-            reasoning_effort="high",
-        )
-    )
-    payload = service._provider_payload(
-        provider,
-        [{"role": "user", "content": "test"}],
-        service._request_max_tokens(provider),
-        stream=False,
-    )
-
-    assert provider.reasoning_enabled is True
-    assert provider.reasoning_effort == "high"
-    assert payload["thinking"] == {"type": "enabled"}
-    assert payload["reasoning_effort"] == "high"
-    assert payload["max_tokens"] == 8192
-    assert service._retry_max_tokens(provider) == 16384
-
-
-@pytest.mark.parametrize(
-    "target_language",
-    ["Japanese", "Simplified Chinese", "Arabic", "Russian"],
-)
-def test_multilingual_long_paragraphs_use_reasoning_budget(
-    tmp_path: Path, target_language: str
-) -> None:
-    settings = Settings.from_env(
-        {
-            "BACKEND_DATA_DIR": str(tmp_path / "data"),
-            "LLM_MAX_TOKENS": "2048",
-            "LLM_RETRY_MAX_TOKENS": "4096",
-        }
-    )
-    service = TranslationService(settings, DocumentStore(settings))
-    provider = service._resolve_provider(
-        ProviderConfig(
-            base_url="https://api.deepseek.com",
-            api_key="secret-key",
-            model="deepseek-flash",
-            reasoning_enabled=True,
-            reasoning_effort="low",
-        )
-    )
-    long_text = f"long-{target_language}-translation-" * 200
-    content = TranslationService._extract_content(
-        {
-            "choices": [
-                {
-                    "message": {"content": long_text},
-                    "finish_reason": "stop",
-                }
-            ]
-        }
-    )
-
-    assert content == long_text
-    assert service._request_max_tokens(provider) == 8192
-    assert service._retry_max_tokens(provider) == 16384
-
-
-def test_non_reasoning_provider_omits_reasoning_fields(tmp_path: Path) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    service = TranslationService(settings, DocumentStore(settings))
-    provider = service._resolve_provider(
-        ProviderConfig(
-            base_url="https://example.com/v1",
-            api_key="secret-key",
-            model="vision-model",
-            reasoning_enabled=True,
-            reasoning_effort="high",
-        )
-    )
-    payload = service._provider_payload(
-        provider,
-        [{"role": "user", "content": "test"}],
-        service._request_max_tokens(provider),
-        stream=False,
-    )
-
-    assert provider.reasoning_enabled is False
-    assert "thinking" not in payload
-    assert "reasoning_effort" not in payload
-    assert payload["max_tokens"] == settings.llm_max_tokens
-
-
-def test_reasoning_cache_isolation_for_four_combinations(
+def test_p0_hover_preempts_inflight_p1_prefetch_and_resumes_p1(
     tmp_path: Path, pdf_bytes: bytes
 ) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    store = DocumentStore(settings)
-    document_id = _create_document(store, pdf_bytes)
-    service = TranslationService(settings, store)
-    calls = 0
-
-    async def fake_translation(provider, messages):
-        nonlocal calls
-        calls += 1
-        return f"translated-{calls}"
-
-    service._perform_translation = fake_translation
-    combinations = (
-        (False, "low"),
-        (False, "high"),
-        (True, "low"),
-        (True, "high"),
-    )
-
     async def scenario() -> None:
-        for enabled, effort in combinations:
+        settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
+        store = DocumentStore(settings)
+        engine = ControllableFakeEngine()
+        service = TranslationService(settings, store, engine=engine)
+
+        b1 = StoredBlock(
+            block_id="00000000-0000-4000-8000-000000000001",
+            page=1,
+            bbox=[10, 10, 100, 40],
+            confidence=0.95,
+            text="First English paragraph on page one.",
+            detected_language="en",
+        )
+        b2 = StoredBlock(
+            block_id="00000000-0000-4000-8000-000000000002",
+            page=1,
+            bbox=[10, 50, 100, 80],
+            confidence=0.95,
+            text="Second English paragraph on page one.",
+            detected_language="en",
+        )
+        b3 = StoredBlock(
+            block_id="00000000-0000-4000-8000-000000000003",
+            page=1,
+            bbox=[10, 90, 100, 120],
+            confidence=0.95,
+            text="Third English paragraph on page one.",
+            detected_language="en",
+        )
+        doc_id = await _seed_document(store, pdf_bytes, [b1, b2, b3])
+
+        b2_started = asyncio.Event()
+        b2_gate = asyncio.Event()
+        engine.started_events[b2.text] = b2_started
+        engine.block_gates[b2.text] = b2_gate
+
+        # Hover b1 -> finishes immediately and automatically enqueues b2 & b3 in P1!
+        first_res = await service.translate_blocks(
+            doc_id, [b1.block_id], target_language="Simplified Chinese"
+        )
+        assert first_res[0].text == f"[en->zh] 译:{b1.text}"
+
+        # Wait until P1 starts working on b2 (held open by b2_gate)
+        await asyncio.wait_for(b2_started.wait(), timeout=2.0)
+
+        # Now user hovers b3 (P0)! b2 (P1) must be preempted immediately so b3 finishes without waiting on b2_gate!
+        hover_b3 = await asyncio.wait_for(
+            service.translate_blocks(
+                doc_id, [b3.block_id], target_language="Simplified Chinese"
+            ),
+            timeout=2.0,
+        )
+        assert hover_b3[0].text == f"[en->zh] 译:{b3.text}"
+        assert b2.text in engine.aborted_texts
+
+        # Unblock b2_gate so preempted P1 b2 finishes in background and populates cache
+        b2_gate.set()
+        for _ in range(50):
+            if service.scheduler.cache_size >= 3:
+                break
+            await asyncio.sleep(0.02)
+
+        assert service.scheduler.cache_size == 3
+        calls_before = len(engine.calls)
+        cached_b2 = await service.translate_blocks(
+            doc_id, [b2.block_id], target_language="Simplified Chinese"
+        )
+        assert cached_b2[0].text == f"[en->zh] 译:{b2.text}"
+        assert len(engine.calls) == calls_before
+
+        await service.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_client_disconnect_aborts_p0_without_caching_partial_output(
+    tmp_path: Path, pdf_bytes: bytes
+) -> None:
+    async def scenario() -> None:
+        settings = Settings.from_env(
+            {
+                "BACKEND_DATA_DIR": str(tmp_path / "data"),
+                "ENABLE_PAGE_PREFETCH": "false",
+            }
+        )
+        store = DocumentStore(settings)
+        engine = ControllableFakeEngine()
+        service = TranslationService(settings, store, engine=engine)
+
+        b1 = StoredBlock(
+            block_id="00000000-0000-4000-8000-000000000011",
+            page=1,
+            bbox=[10, 10, 100, 40],
+            confidence=0.95,
+            text="Slow paragraph aborted when mouse leaves.",
+            detected_language="en",
+        )
+        doc_id = await _seed_document(store, pdf_bytes, [b1])
+        started = asyncio.Event()
+        gate = asyncio.Event()
+        engine.started_events[b1.text] = started
+        engine.block_gates[b1.text] = gate
+
+        disconnected = False
+
+        async def is_disconnected() -> bool:
+            return disconnected
+
+        try:
+            task = asyncio.create_task(
+                service.translate_blocks(
+                    doc_id,
+                    [b1.block_id],
+                    target_language="Japanese",
+                    is_disconnected=is_disconnected,
+                )
+            )
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            disconnected = True
+
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=2.0)
+
+            for _ in range(20):
+                if b1.text in engine.aborted_texts:
+                    break
+                await asyncio.sleep(0.02)
+
+            assert b1.text in engine.aborted_texts
+            assert service.scheduler.cache_size == 0
+        finally:
+            await service.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_needs_fallback_block_raises_empty_content_in_phase1(
+    tmp_path: Path, pdf_bytes: bytes
+) -> None:
+    async def scenario() -> None:
+        settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
+        store = DocumentStore(settings)
+        engine = ControllableFakeEngine()
+        service = TranslationService(settings, store, engine=engine)
+
+        scanned_block = StoredBlock(
+            block_id="00000000-0000-4000-8000-000000000099",
+            page=1,
+            bbox=[10, 10, 100, 40],
+            confidence=0.9,
+            text="",
+            extraction_mode="needs_fallback",
+            fallback_reason="empty_text_layer",
+        )
+        doc_id = await _seed_document(store, pdf_bytes, [scanned_block])
+
+        with pytest.raises(ApiError) as exc_info:
             await service.translate_blocks(
-                document_id,
-                ["00000000-0000-4000-8000-000000000001"],
-                "Japanese",
-                "auto",
-                ProviderConfig(
-                    base_url="https://api.deepseek.com",
-                    api_key="secret-key",
-                    model="deepseek-flash",
-                    reasoning_enabled=enabled,
-                    reasoning_effort=effort,
-                ),
+                doc_id, [scanned_block.block_id], target_language="Simplified Chinese"
             )
-
-    asyncio.run(scenario())
-
-    assert calls == 4
-    assert len(service._cache) == 4
-
-
-def test_extract_content_handles_strings_arrays_and_reasoning_only() -> None:
-    assert TranslationService._extract_content(
-        {"choices": [{"message": {"content": "translated"}, "finish_reason": "stop"}]}
-    ) == "translated"
-    assert TranslationService._extract_content(
-        {
-            "choices": [
-                {
-                    "message": {
-                        "content": [
-                            {"type": "text", "text": "第一行\n"},
-                            {"type": "text", "text": "第二行"},
-                        ]
-                    },
-                    "finish_reason": "stop",
-                }
-            ]
-        }
-    ) == "第一行\n第二行"
-
-    with pytest.raises(ApiError) as truncated:
-        TranslationService._extract_content(
-            {
-                "choices": [
-                    {
-                        "message": {
-                            "content": None,
-                            "reasoning_content": "not the final translation",
-                        },
-                        "finish_reason": "length",
-                    }
-                ]
-            }
-        )
-    assert truncated.value.code == ErrorCode.PROVIDER_OUTPUT_TRUNCATED
-
-    with pytest.raises(ApiError) as empty:
-        TranslationService._extract_content(
-            {
-                "choices": [
-                    {
-                        "message": {"content": "", "reasoning_content": "hidden"},
-                        "finish_reason": "length",
-                    }
-                ]
-            }
-        )
-    assert empty.value.code == ErrorCode.PROVIDER_OUTPUT_TRUNCATED
-
-
-def test_provider_truncation_retries_with_larger_token_budget(
-    tmp_path: Path, pdf_bytes: bytes, caplog
-) -> None:
-    settings = Settings.from_env(
-        {
-            "BACKEND_DATA_DIR": str(tmp_path / "data"),
-            "LLM_MAX_TOKENS": "2048",
-            "LLM_RETRY_MAX_TOKENS": "4096",
-        }
-    )
-    service = TranslationService(settings, DocumentStore(settings))
-    token_limits = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content)
-        token_limits.append(payload["max_tokens"])
-        if len(token_limits) == 1:
-            return httpx.Response(
-                200,
-                json={
-                    "choices": [
-                        {
-                            "message": {
-                                "content": None,
-                                "reasoning_content": "private reasoning",
-                            },
-                            "finish_reason": "length",
-                        }
-                    ],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 2048},
-                },
-            )
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "message": {"content": "長い日本語の翻訳結果です。"},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 20},
-            },
-        )
-
-    provider = ProviderSettings(
-        base_url="https://example.com/v1",
-        api_key="secret-key",
-        model="deepseek-chat",
-        timeout_seconds=30,
-        reasoning_enabled=False,
-        reasoning_effort="low",
-    )
-
-    async def scenario() -> str:
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(handler)
-        ) as client:
-            return await service._chat_completion(client, provider, [{"role": "user", "content": "test"}])
-
-    with caplog.at_level(logging.INFO, logger="app.services.translation"):
-        result = asyncio.run(scenario())
-
-    assert result == "長い日本語の翻訳結果です。"
-    assert token_limits == [2048, 4096]
-    assert "secret-key" not in caplog.text
-    assert "private reasoning" not in caplog.text
-    assert "finish_reason=length" in caplog.text
-    assert "has_reasoning_content=True" in caplog.text
-
-
-def test_truncation_retry_failure_does_not_cache(
-    tmp_path: Path, pdf_bytes: bytes, monkeypatch
-) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    store = DocumentStore(settings)
-    document_id = _create_document(store, pdf_bytes)
-    service = TranslationService(settings, store)
-
-    async def fail_translation(provider, messages):
-        raise ApiError(
-            ErrorCode.PROVIDER_OUTPUT_TRUNCATED,
-            "The Provider output was truncated after retry.",
-        )
-
-    monkeypatch.setattr(service, "_perform_translation", fail_translation)
-
-    with pytest.raises(ApiError) as error:
-        asyncio.run(
-            service.translate_blocks(
-                document_id,
-                ["00000000-0000-4000-8000-000000000001"],
-                "Japanese",
-                "auto",
-                ProviderConfig(
-                    base_url="https://example.com/v1",
-                    api_key="secret-key",
-                    model="deepseek-chat",
-                ),
-            )
-        )
-
-    assert error.value.code == ErrorCode.PROVIDER_OUTPUT_TRUNCATED
-    assert service._cache == {}
-    assert "secret-key" not in str(error.value)
-
-
-def test_translation_cache_deduplicates_and_invalidates(tmp_path: Path, pdf_bytes: bytes) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    store = DocumentStore(settings)
-    document_id = _create_document(store, pdf_bytes)
-    service = TranslationService(settings, store)
-    calls = 0
-
-    async def fake_perform_translation(provider, messages):
-        nonlocal calls
-        calls += 1
-        await asyncio.sleep(0.01)
-        return f"translation-{calls}"
-
-    service._perform_translation = fake_perform_translation
-    first_provider = ProviderConfig(
-        base_url="https://example.com/v1",
-        api_key="first-secret",
-        model="vision-model",
-    )
-    same_provider_different_key = ProviderConfig(
-        base_url="https://example.com/v1",
-        api_key="second-secret",
-        model="vision-model",
-    )
-
-    async def scenario():
-        first, second = await asyncio.gather(
-            service.translate_blocks(
-                document_id,
-                ["00000000-0000-4000-8000-000000000001"],
-                "Simplified Chinese",
-                "auto",
-                first_provider,
-            ),
-            service.translate_blocks(
-                document_id,
-                ["00000000-0000-4000-8000-000000000001"],
-                "Simplified Chinese",
-                "auto",
-                same_provider_different_key,
-            ),
-        )
-        assert first[0].text == second[0].text
-        assert calls == 1
-
-        cached = await service.translate_blocks(
-            document_id,
-            ["00000000-0000-4000-8000-000000000001"],
-            "Simplified Chinese",
-            "auto",
-            same_provider_different_key,
-        )
-        assert cached[0].text == first[0].text
-        assert calls == 1
-
-        await service.translate_blocks(
-            document_id,
-            ["00000000-0000-4000-8000-000000000001"],
-            "Japanese",
-            "auto",
-            first_provider,
-        )
-        assert calls == 2
-
-        await service.translate_blocks(
-            document_id,
-            ["00000000-0000-4000-8000-000000000001"],
-            "Japanese",
-            "auto",
-            ProviderConfig(
-                base_url="https://example.com/v1",
-                api_key="first-secret",
-                model="another-model",
-            ),
-        )
-        assert calls == 3
-
-        service.invalidate_document(document_id)
-        await service.translate_blocks(
-            document_id,
-            ["00000000-0000-4000-8000-000000000001"],
-            "Simplified Chinese",
-            "auto",
-            first_provider,
-        )
-        assert calls == 4
-        assert all("secret" not in repr(key) for key in service._cache)
+        assert exc_info.value.code == ErrorCode.PROVIDER_EMPTY_CONTENT
+        await service.shutdown()
 
     asyncio.run(scenario())
 
 
-class _FakeLayoutService:
-    def analyze(self, document_id, pdf_path, page_numbers, output_dir):
-        crop = output_dir / "cached-block.png"
-        crop.write_bytes(b"png")
-        return [
-            LayoutBlock(
-                block_id="00000000-0000-4000-8000-000000000001",
-                page=1,
-                label="text",
-                bbox=(20, 30, 200, 80),
-                confidence=0.99,
-                crop_filename=crop.name,
-            )
-        ]
-
-
-def test_relayout_invalidates_document_cache(tmp_path: Path, pdf_bytes: bytes) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    app = create_app(settings=settings, layout_service=_FakeLayoutService())
-    translation_service = app.state.services.translation
-    calls = 0
-
-    async def fake_perform_translation(provider, messages):
-        nonlocal calls
-        calls += 1
-        return f"translation-{calls}"
-
-    translation_service._perform_translation = fake_perform_translation
-    provider = {
-        "base_url": "https://example.com/v1",
-        "api_key": "secret",
-        "model": "vision-model",
-    }
-
-    with TestClient(app) as client:
-        upload = client.post(
-            "/api/v1/documents",
-            files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        )
-        document_id = upload.json()["document_id"]
-        block_id = "00000000-0000-4000-8000-000000000001"
-        payload = {
-            "block_ids": [block_id],
-            "target_language": "Simplified Chinese",
-            "source_language": "auto",
-            "provider": provider,
-        }
-
-        client.post(f"/api/v1/documents/{document_id}/text-blocks", json={"pages": [1]})
-        client.post(f"/api/v1/documents/{document_id}/translations", json=payload)
-        client.post(f"/api/v1/documents/{document_id}/translations", json=payload)
-        assert calls == 1
-
-        client.post(f"/api/v1/documents/{document_id}/text-blocks", json={"pages": [1]})
-        client.post(f"/api/v1/documents/{document_id}/translations", json=payload)
-        assert calls == 2
-
-
-def _install_mock_provider(service, handler):
-    async def perform_translation(provider, messages):
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(handler)
-        ) as client:
-            return await service._chat_completion(client, provider, messages)
-
-    service._perform_translation = perform_translation
-
-
-def _prepare_document(client: TestClient, pdf_bytes: bytes) -> str:
-    upload = client.post(
-        "/api/v1/documents",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-    )
-    document_id = upload.json()["document_id"]
-    client.post(
-        f"/api/v1/documents/{document_id}/text-blocks",
-        json={"pages": [1]},
-    )
-    return document_id
-
-
-def test_provider_test_returns_reasoning_capabilities(
-    tmp_path: Path, monkeypatch
-) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    app = create_app(settings=settings, layout_service=_FakeLayoutService())
-    service = app.state.services.translation
-
-    async def fake_chat_completion(client, provider, messages):
-        return "OK"
-
-    monkeypatch.setattr(service, "_chat_completion", fake_chat_completion)
-
-    with TestClient(app) as client:
-        response = client.post(
-            "/api/v1/providers/test",
-            json={
-                "provider": {
-                    "base_url": "https://api.deepseek.com",
-                    "api_key": "secret-key",
-                    "model": "deepseek-flash",
-                    "reasoning_enabled": True,
-                    "reasoning_effort": "high",
-                }
-            },
-        )
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "ok": True,
-        "model": "deepseek-flash",
-        "message": "OK",
-        "supports_reasoning": True,
-        "supports_reasoning_effort": True,
-        "reasoning_effort_values": ["low", "high", "max"],
-    }
-    assert "secret-key" not in response.text
-
-
-def test_v1_translation_retries_truncated_reasoning_response(
+def test_immediate_rehover_after_abort_starts_fresh_job_instead_of_joining_dying_job(
     tmp_path: Path, pdf_bytes: bytes
 ) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    app = create_app(settings=settings, layout_service=_FakeLayoutService())
-    service = app.state.services.translation
-    token_limits = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        token_limits.append(json.loads(request.content)["max_tokens"])
-        if len(token_limits) == 1:
-            return httpx.Response(
-                200,
-                json={
-                    "choices": [
-                        {
-                            "message": {
-                                "content": None,
-                                "reasoning_content": "internal reasoning",
-                            },
-                            "finish_reason": "length",
-                        }
-                    ]
-                },
-            )
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "message": {"content": "長い日本語の翻訳結果です。"},
-                        "finish_reason": "stop",
-                    }
-                ]
-            },
+    async def scenario() -> None:
+        settings = Settings.from_env(
+            {
+                "BACKEND_DATA_DIR": str(tmp_path / "data"),
+                "ENABLE_PAGE_PREFETCH": "false",
+            }
         )
+        store = DocumentStore(settings)
 
-    _install_mock_provider(service, handler)
-    provider = {
-        "base_url": "https://api.deepseek.com",
-        "api_key": "secret-key",
-        "model": "deepseek-chat",
+        attempt = 0
+        first_started = asyncio.Event()
+        allow_first_abort_unwind = asyncio.Event()
+
+        class DelayedUnwindEngine(ControllableFakeEngine):
+            async def stream_translate(self, task, *, cancel_event=None):
+                nonlocal attempt
+                attempt += 1
+                current_attempt = attempt
+                if current_attempt == 1:
+                    first_started.set()
+                    while not (cancel_event and cancel_event.is_set()):
+                        await asyncio.sleep(0.01)
+                    # Simulate 40ms socket teardown delay while a 2nd hover arrives!
+                    await allow_first_abort_unwind.wait()
+                    raise asyncio.CancelledError()
+                yield "Second hover clean translation"
+
+        engine = DelayedUnwindEngine()
+        service = TranslationService(settings, store, engine=engine)
+        b1 = StoredBlock(
+            block_id="00000000-0000-4000-8000-000000000077",
+            page=1,
+            bbox=[10, 10, 100, 40],
+            confidence=0.95,
+            text="Paragraph hovered twice rapidly.",
+            detected_language="en",
+        )
+        doc_id = await _seed_document(store, pdf_bytes, [b1])
+
+        try:
+            first_disconnected = False
+            req1 = asyncio.create_task(
+                service.translate_blocks(
+                    doc_id,
+                    [b1.block_id],
+                    target_language="Simplified Chinese",
+                    is_disconnected=lambda: first_disconnected,
+                )
+            )
+            await asyncio.wait_for(first_started.wait(), timeout=2.0)
+            first_disconnected = True
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(req1, timeout=2.0)
+
+            # Immediately start 2nd hover BEFORE 1st job has finished unwinding!
+            req2 = asyncio.create_task(
+                service.translate_blocks(
+                    doc_id,
+                    [b1.block_id],
+                    target_language="Simplified Chinese",
+                    is_disconnected=lambda: False,
+                )
+            )
+            await asyncio.sleep(0.02)
+            allow_first_abort_unwind.set()
+
+            res2 = await asyncio.wait_for(req2, timeout=2.0)
+            assert res2[0].text == "Second hover clean translation"
+        finally:
+            allow_first_abort_unwind.set()
+            await service.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_llamacpp_payload_builders_cover_translategemma_and_hymt() -> None:
+    gemma_settings = Settings.from_env({"LOCAL_MT_PROFILE": "translategemma"})
+    gemma_engine = LlamaCppEngine(gemma_settings)
+    task = TranslationTaskInput(
+        text="Attention is all you need.",
+        source_language=resolve_language("English"),
+        target_language=resolve_language("German"),
+    )
+
+    structured = gemma_engine._build_translategemma_structured_payload(task)
+    assert structured["messages"][0]["content"][0] == {
+        "type": "text",
+        "source_lang_code": "en",
+        "target_lang_code": "de",
+        "text": "Attention is all you need.",
     }
 
-    with TestClient(app) as client:
-        document_id = _prepare_document(client, pdf_bytes)
-        response = client.post(
-            f"/api/v1/documents/{document_id}/translations",
-            json={
-                "block_ids": ["00000000-0000-4000-8000-000000000001"],
-                "target_language": "Japanese",
-                "provider": provider,
-            },
+    raw = gemma_engine._build_translategemma_raw_payload(task)
+    assert "English (en) to German (de) translator" in raw["prompt"]
+    assert "<start_of_turn>model\n" in raw["prompt"]
+
+    hymt_settings = Settings.from_env({"LOCAL_MT_PROFILE": "hy-mt"})
+    hymt_engine = LlamaCppEngine(hymt_settings)
+    zh_payload = hymt_engine._build_standard_chat_payload(
+        TranslationTaskInput(
+            text="Attention is all you need.",
+            source_language=resolve_language("English"),
+            target_language=resolve_language("Simplified Chinese"),
         )
+    )
+    assert "将以下文本翻译为中文" in zh_payload["messages"][0]["content"]
 
-    assert response.status_code == 200
-    assert response.json()["translations"][0]["text"] == "長い日本語の翻訳結果です。"
-    assert token_limits == [2048, 4096]
-    assert "secret-key" not in response.text
-
-
-def test_v1_translation_retry_failure_returns_explicit_error(
-    tmp_path: Path, pdf_bytes: bytes
-) -> None:
-    settings = Settings.from_env({"BACKEND_DATA_DIR": str(tmp_path / "data")})
-    app = create_app(settings=settings, layout_service=_FakeLayoutService())
-    service = app.state.services.translation
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "message": {
-                            "content": "",
-                            "reasoning_content": "internal reasoning",
-                        },
-                        "finish_reason": "length",
-                    }
-                ]
-            },
+    fr_payload = hymt_engine._build_standard_chat_payload(
+        TranslationTaskInput(
+            text="Attention is all you need.",
+            source_language=resolve_language("English"),
+            target_language=resolve_language("French"),
         )
-
-    _install_mock_provider(service, handler)
-
-    with TestClient(app) as client:
-        document_id = _prepare_document(client, pdf_bytes)
-        response = client.post(
-            f"/api/v1/documents/{document_id}/translations",
-            json={
-                "block_ids": ["00000000-0000-4000-8000-000000000001"],
-                "target_language": "Japanese",
-                "provider": {
-                    "base_url": "https://api.deepseek.com",
-                    "api_key": "secret-key",
-                    "model": "deepseek-chat",
-                },
-            },
-        )
-
-    assert response.status_code == 502
-    assert response.json()["error"]["code"] == "provider_output_truncated"
-    assert "secret-key" not in response.text
-    assert service._cache == {}
+    )
+    assert "Translate the following segment into French" in fr_payload["messages"][0]["content"]

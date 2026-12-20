@@ -13,6 +13,7 @@ import fitz
 
 from app.config import Settings
 from app.errors import ApiError, ErrorCode
+from app.services.extractor import BlockExtractor, ExtractedWordBox
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,12 @@ class LayoutBlock:
     label: str
     bbox: Tuple[float, float, float, float]
     confidence: float
-    crop_filename: str
+    crop_filename: Optional[str] = None
+    text: str = ""
+    extraction_mode: str = "native_text"
+    detected_language: str = "en"
+    fallback_reason: Optional[str] = None
+    words: Tuple[ExtractedWordBox, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -46,10 +52,17 @@ LIST_MARKER_RE = re.compile(
 
 
 class PaddleLayoutService:
-    """Locate paragraph text blocks and crop them without OCR or classification."""
+    """Locate paragraph text blocks and extract native text (with fallback hooks)."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        extractor: Optional[BlockExtractor] = None,
+    ) -> None:
         self.settings = settings
+        # Keep /locate fast (~1.5s): blocks without native PDF text save PNG crops and
+        # lazily run OCR on P0 hover or asynchronous P1 page prefetch inside the scheduler.
+        self.extractor = extractor or BlockExtractor()
         self._model: Any = None
         self._model_lock = threading.Lock()
         self._inference_lock = threading.Lock()
@@ -98,7 +111,9 @@ class PaddleLayoutService:
                         source_label = str(box.get("label", "")).strip().lower()
                         if source_label not in TRANSLATABLE_LABELS:
                             continue
-                        bbox = self._scale_bbox(box.get("coordinate"), scale_x, scale_y)
+                        bbox = self._scale_bbox(
+                            box.get("coordinate"), scale_x, scale_y
+                        )
                         bbox = self._pad_and_clip_bbox(bbox, page.rect)
                         if bbox is None:
                             continue
@@ -112,43 +127,70 @@ class PaddleLayoutService:
                             )
                         )
 
-            blocks = self._crop_regions(
-                pdf_path, self._merge_compact_list_regions(regions), output_dir
-            )
+                merged_regions = self._merge_compact_list_regions(regions)
+                blocks = self._materialize_blocks(pdf, merged_regions, output_dir)
+
             os.utime(output_dir, None)
-            return sorted(blocks, key=lambda item: (item.page, item.bbox[1], item.bbox[0]))
+            return sorted(
+                blocks, key=lambda item: (item.page, item.bbox[1], item.bbox[0])
+            )
         finally:
             temporary_pdf.unlink(missing_ok=True)
 
-    def _crop_regions(
+    def _materialize_blocks(
         self,
-        pdf_path: Path,
+        pdf: fitz.Document,
         regions: Sequence[_LayoutRegion],
         output_dir: Path,
     ) -> List[LayoutBlock]:
         blocks: List[LayoutBlock] = []
-        with fitz.open(pdf_path) as pdf:
-            for region in regions:
-                page = pdf[region.page - 1]
-                block_id = str(uuid.uuid4())
+        for region in regions:
+            page = pdf[region.page - 1]
+            block_id = str(uuid.uuid4())
+            extracted = self.extractor.extract_from_page(page, region.bbox)
+            crop_filename: Optional[str] = None
+            crop_path: Optional[Path] = None
+
+            if extracted.mode == "needs_fallback":
                 crop_filename = f"{block_id}.png"
+                crop_path = output_dir / crop_filename
                 page.get_pixmap(
                     clip=fitz.Rect(*region.bbox),
                     matrix=fitz.Matrix(
                         self.settings.crop_zoom, self.settings.crop_zoom
                     ),
                     alpha=False,
-                ).save(str(output_dir / crop_filename))
-                blocks.append(
-                    LayoutBlock(
-                        block_id=block_id,
-                        page=region.page,
-                        label="text",
-                        bbox=region.bbox,
-                        confidence=region.confidence,
-                        crop_filename=crop_filename,
-                    )
+                ).save(str(crop_path))
+                extracted = self.extractor.resolve_fallback_if_available(
+                    extracted,
+                    crop_path=crop_path,
+                    page_number=region.page,
+                    bbox=region.bbox,
                 )
+                if (
+                    extracted.mode == "needs_fallback"
+                    and self.extractor.fallback_extractor is not None
+                ):
+                    # Both native text layer and OCR confirmed zero text (decorative graphic):
+                    # remove unused crop and omit empty target hitbox.
+                    crop_path.unlink(missing_ok=True)
+                    continue
+
+            blocks.append(
+                LayoutBlock(
+                    block_id=block_id,
+                    page=region.page,
+                    label="text",
+                    bbox=region.bbox,
+                    confidence=region.confidence,
+                    crop_filename=crop_filename,
+                    text=extracted.text,
+                    extraction_mode=extracted.mode,
+                    detected_language=extracted.detected_language,
+                    fallback_reason=extracted.fallback_reason,
+                    words=extracted.words,
+                )
+            )
         return blocks
 
     def _merge_compact_list_regions(
@@ -296,7 +338,9 @@ class PaddleLayoutService:
         subset_path = output_dir / f".layout-{uuid.uuid4()}.pdf"
         with fitz.open(pdf_path) as source, fitz.open() as subset:
             for page_number in page_numbers:
-                subset.insert_pdf(source, from_page=page_number - 1, to_page=page_number - 1)
+                subset.insert_pdf(
+                    source, from_page=page_number - 1, to_page=page_number - 1
+                )
             subset.save(subset_path)
         return subset_path
 
@@ -321,7 +365,10 @@ class PaddleLayoutService:
         input_image = result.get("input_img")
         shape = getattr(input_image, "shape", None)
         if shape is not None and len(shape) >= 2 and shape[0] and shape[1]:
-            return page.rect.width / float(shape[1]), page.rect.height / float(shape[0])
+            return (
+                page.rect.width / float(shape[1]),
+                page.rect.height / float(shape[0]),
+            )
         return 1.0, 1.0
 
     def _scale_bbox(

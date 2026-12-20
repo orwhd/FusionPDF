@@ -6,9 +6,10 @@ import shutil
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 import fitz
 from fastapi import UploadFile
@@ -18,13 +19,23 @@ from app.config import Settings
 from app.errors import ApiError, ErrorCode
 
 
+class StoredWordBox(BaseModel):
+    text: str
+    bbox: List[float]
+
+
 class StoredBlock(BaseModel):
     block_id: str
     page: int
     label: str = "text"
     bbox: List[float]
     confidence: float
-    crop_filename: str
+    text: str = ""
+    extraction_mode: str = "native_text"
+    detected_language: str = "en"
+    fallback_reason: Optional[str] = None
+    crop_filename: Optional[str] = None
+    words: List[StoredWordBox] = Field(default_factory=list)
 
 
 class DocumentMetadata(BaseModel):
@@ -38,10 +49,19 @@ class DocumentMetadata(BaseModel):
     blocks: List[StoredBlock] = Field(default_factory=list)
 
 
+@dataclass
+class _CachedDocumentEntry:
+    metadata_mtime_ns: int
+    metadata: DocumentMetadata
+    blocks_by_id: Dict[str, StoredBlock]
+    blocks_by_page: Dict[int, List[StoredBlock]]
+
+
 class DocumentStore:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._lock = threading.RLock()
+        self._memory_index: Dict[str, _CachedDocumentEntry] = {}
 
     def document_dir(self, document_id: str) -> Path:
         try:
@@ -121,12 +141,26 @@ class DocumentStore:
         finally:
             await upload.close()
 
-    def read_metadata(self, document_id: str) -> DocumentMetadata:
-        with self._lock:
-            document_dir = self.document_dir(document_id)
-            metadata_path = document_dir / "metadata.json"
-            if not metadata_path.is_file():
-                raise ApiError(ErrorCode.DOCUMENT_NOT_FOUND, "Document not found.")
+    def _load_or_refresh_entry(self, document_id: str) -> _CachedDocumentEntry:
+        document_dir = self.document_dir(document_id)
+        metadata_path = document_dir / "metadata.json"
+        try:
+            dir_stat = document_dir.stat()
+            meta_stat = metadata_path.stat()
+        except FileNotFoundError as exc:
+            self._memory_index.pop(document_id, None)
+            raise ApiError(ErrorCode.DOCUMENT_NOT_FOUND, "Document not found.") from exc
+
+        now_ts = time.time()
+        if now_ts - dir_stat.st_mtime > self.settings.session_ttl_seconds:
+            self._memory_index.pop(document_id, None)
+            shutil.rmtree(document_dir, ignore_errors=True)
+            raise ApiError(
+                ErrorCode.DOCUMENT_EXPIRED, "The document session has expired."
+            )
+
+        cached = self._memory_index.get(document_id)
+        if cached is None or cached.metadata_mtime_ns != meta_stat.st_mtime_ns:
             try:
                 payload = json.loads(metadata_path.read_text(encoding="utf-8"))
                 metadata = DocumentMetadata.model_validate(payload)
@@ -134,22 +168,37 @@ class DocumentStore:
                 raise ApiError(
                     ErrorCode.INTERNAL_ERROR, "Document metadata is invalid."
                 ) from exc
+            cached = self._build_entry(meta_stat.st_mtime_ns, metadata)
+            self._memory_index[document_id] = cached
 
-            idle_seconds = time.time() - document_dir.stat().st_mtime
-            if idle_seconds > self.settings.session_ttl_seconds:
-                shutil.rmtree(document_dir, ignore_errors=True)
-                raise ApiError(
-                    ErrorCode.DOCUMENT_EXPIRED, "The document session has expired."
-                )
+        new_expires = datetime.now(timezone.utc) + timedelta(
+            seconds=self.settings.session_ttl_seconds
+        )
+        cached.metadata = cached.metadata.model_copy(
+            update={"expires_at": new_expires}
+        )
+        os.utime(document_dir, None)
+        return cached
 
-            refreshed = metadata.model_copy(
-                update={
-                    "expires_at": datetime.now(timezone.utc)
-                    + timedelta(seconds=self.settings.session_ttl_seconds)
-                }
-            )
-            self._write_metadata(refreshed)
-            return refreshed
+    @staticmethod
+    def _build_entry(
+        mtime_ns: int, metadata: DocumentMetadata
+    ) -> _CachedDocumentEntry:
+        by_id: Dict[str, StoredBlock] = {}
+        by_page: Dict[int, List[StoredBlock]] = {}
+        for block in metadata.blocks:
+            by_id[block.block_id] = block
+            by_page.setdefault(block.page, []).append(block)
+        return _CachedDocumentEntry(
+            metadata_mtime_ns=mtime_ns,
+            metadata=metadata,
+            blocks_by_id=by_id,
+            blocks_by_page=by_page,
+        )
+
+    def read_metadata(self, document_id: str) -> DocumentMetadata:
+        with self._lock:
+            return self._load_or_refresh_entry(document_id).metadata
 
     def replace_blocks_for_pages(
         self,
@@ -160,10 +209,13 @@ class DocumentStore:
         with self._lock:
             metadata = self.read_metadata(document_id)
             replaced_pages = set(pages)
-            new_crop_filenames = {block.crop_filename for block in blocks}
+            new_crop_filenames = {
+                block.crop_filename for block in blocks if block.crop_filename
+            }
             for old_block in metadata.blocks:
                 if (
                     old_block.page in replaced_pages
+                    and old_block.crop_filename
                     and old_block.crop_filename not in new_crop_filenames
                 ):
                     (self.document_dir(document_id) / old_block.crop_filename).unlink(
@@ -185,19 +237,32 @@ class DocumentStore:
         self, document_id: str, block_ids: Sequence[str]
     ) -> List[StoredBlock]:
         with self._lock:
-            metadata = self.read_metadata(document_id)
-            by_id = {block.block_id: block for block in metadata.blocks}
+            entry = self._load_or_refresh_entry(document_id)
             requested = list(dict.fromkeys(block_ids))
-            missing = [block_id for block_id in requested if block_id not in by_id]
+            missing = [
+                block_id for block_id in requested if block_id not in entry.blocks_by_id
+            ]
             if missing:
                 raise ApiError(
                     ErrorCode.BLOCK_NOT_FOUND,
                     "One or more blocks were not found.",
                     {"block_ids": missing},
                 )
-            return [by_id[block_id] for block_id in requested]
+            return [entry.blocks_by_id[block_id] for block_id in requested]
 
-    def crop_path(self, document_id: str, block: StoredBlock) -> Path:
+    def get_blocks_for_pages(
+        self, document_id: str, pages: Iterable[int]
+    ) -> List[StoredBlock]:
+        with self._lock:
+            entry = self._load_or_refresh_entry(document_id)
+            result: List[StoredBlock] = []
+            for page in sorted(set(pages)):
+                result.extend(entry.blocks_by_page.get(page, ()))
+            return result
+
+    def crop_path(self, document_id: str, block: StoredBlock) -> Optional[Path]:
+        if not block.crop_filename:
+            return None
         path = self.document_dir(document_id) / block.crop_filename
         if not path.is_file():
             raise ApiError(
@@ -205,6 +270,41 @@ class DocumentStore:
                 "The block crop is no longer available.",
             )
         return path
+
+    def update_block_extracted_text(
+        self,
+        document_id: str,
+        block_id: str,
+        text: str,
+        detected_language: str,
+        words: Optional[List[StoredWordBox]] = None,
+    ) -> Optional[StoredBlock]:
+        with self._lock:
+            entry = self._load_or_refresh_entry(document_id)
+            target = entry.blocks_by_id.get(block_id)
+            if target is None:
+                return None
+            patch = {
+                "text": text,
+                "extraction_mode": "fallback_text",
+                "detected_language": detected_language,
+                "fallback_reason": None,
+            }
+            if words is not None:
+                patch["words"] = words
+            updated_block = target.model_copy(update=patch)
+            new_blocks = [
+                updated_block if b.block_id == block_id else b
+                for b in entry.metadata.blocks
+            ]
+            updated_meta = entry.metadata.model_copy(
+                update={
+                    "blocks": new_blocks,
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            )
+            self._write_metadata(updated_meta)
+            return updated_block
 
     def cleanup_expired(self, now: Optional[float] = None) -> List[str]:
         current_time = time.time() if now is None else now
@@ -221,6 +321,7 @@ class DocumentStore:
                         > self.settings.session_ttl_seconds
                     ):
                         shutil.rmtree(entry)
+                        self._memory_index.pop(entry.name, None)
                         removed.append(entry.name)
                 except FileNotFoundError:
                     continue
@@ -237,3 +338,7 @@ class DocumentStore:
         )
         os.replace(temporary_path, metadata_path)
         os.utime(document_dir, None)
+        meta_mtime_ns = metadata_path.stat().st_mtime_ns
+        self._memory_index[metadata.document_id] = self._build_entry(
+            meta_mtime_ns, metadata
+        )

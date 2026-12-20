@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FusionPDF</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="popup-header">
+        <div class="brand">
+          <img src="icons/icon32.png" width="22" height="22" alt="" />
+          <div>
+            <h1>FusionPDF</h1>
+            <p class="subtitle">网页 &amp; PDF 本地离线划词翻译</p>
+          </div>
+        </div>
+        <span class="status-pill" id="backendStatus" data-state="checking">检测中…</span>
+      </header>
+
+      <section class="card" aria-label="网页翻译控制">
+        <label class="toggle-row" for="webEnabledSwitch">
+          <span>
+            <strong>网页悬浮翻译</strong>
+            <small>词汇翻词义 · 段落其余区域翻整段</small>
+          </span>
+          <input id="webEnabledSwitch" type="checkbox" switch checked />
+        </label>
+
+        <label class="toggle-row" for="showHotzonesSwitch">
+          <span>
+            <strong>显示 50% 蓝色热区</strong>
+            <small>高亮段落边缘与词汇触发区域</small>
+          </span>
+          <input id="showHotzonesSwitch" type="checkbox" switch checked />
+        </label>
+      </section>
+
+      <section class="card fields" aria-label="翻译偏好设置">
+        <label class="field" for="targetLanguageSelect">
+          <span>目标语言</span>
+          <select id="targetLanguageSelect">
+            <option value="Simplified Chinese">Simplified Chinese</option>
+            <option value="Traditional Chinese">Traditional Chinese</option>
+            <option value="English">English</option>
+            <option value="Japanese">Japanese</option>
+            <option value="Korean">Korean</option>
+            <option value="Spanish">Spanish</option>
+            <option value="French">French</option>
+            <option value="German">German</option>
+            <option value="Russian">Russian</option>
+            <option value="Italian">Italian</option>
+            <option value="Portuguese">Portuguese</option>
+            <option value="Arabic">Arabic</option>
+          </select>
+        </label>
+
+        <label class="field" for="fontSizeSelect">
+          <span>译文字号</span>
+          <select id="fontSizeSelect">
+            <option value="12">12px</option>
+            <option value="14">14px</option>
+            <option value="16">16px</option>
+            <option value="18">18px</option>
+          </select>
+        </label>
+      </section>
+
+      <footer class="popup-footer">
+        <button class="primary-btn" id="openPdfReaderBtn" type="button">
+          打开 PDF 阅读器
+        </button>
+      </footer>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

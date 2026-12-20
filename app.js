@@ -77,8 +77,13 @@ let selectedLanguage = null;
 let pdfZoom = 1;
 let testTimer;
 let ocrTimer;
+let hoverDwellTimer;
+let hoverExitTimer;
 let pointerPosition = { x: 0, y: 0 };
 let activeOcrArea = null;
+let activeHoverTrigger = null;
+let activeLogicalTargetId = "";
+let activeRequestKey = "";
 let translationController = null;
 let backendHealth = null;
 const translationRequests = createSingleFlight();
@@ -139,6 +144,13 @@ function setSelectedLanguage(language, persist) {
       window.localStorage.setItem("fusionpdf.language", language);
     } catch {
       // Local storage can be unavailable for some file URLs; the UI still updates.
+    }
+    try {
+      void globalThis.chrome?.storage?.local?.set?.({
+        "fusionpdf.selectedLanguage": language,
+      });
+    } catch {
+      // Extension storage is unavailable outside Chrome extension pages.
     }
   }
 }
@@ -431,9 +443,7 @@ function resetDocumentSession() {
   pageObserver = null;
   pageViews.clear();
   translationCache.clear();
-  activeOcrArea = null;
-  translationController?.abort();
-  translationController = null;
+  endOcrInteraction();
 
   if (pdfDocument) {
     void pdfDocument.destroy();
@@ -601,6 +611,94 @@ async function ensurePageRendered(view) {
   return view.renderPromise;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function computePercentLineBands(wordEntries) {
+  if (!wordEntries.length) {
+    return [];
+  }
+  const sorted = [...wordEntries].sort((a, b) => a.top - b.top || a.left - b.left);
+  const bands = [];
+  for (const w of sorted) {
+    const wBottom = w.top + w.height;
+    const wRight = w.left + w.width;
+    let matched = null;
+    for (const band of bands) {
+      const bBottom = band.top + band.height;
+      const overlap = Math.min(bBottom, wBottom) - Math.max(band.top, w.top);
+      if (overlap >= Math.min(w.height, band.height) * 0.4) {
+        matched = band;
+        break;
+      }
+    }
+    if (matched) {
+      const mRight = Math.max(matched.left + matched.width, wRight);
+      const mBottom = Math.max(matched.top + matched.height, wBottom);
+      matched.left = Math.min(matched.left, w.left);
+      matched.top = Math.min(matched.top, w.top);
+      matched.width = Math.max(0.5, mRight - matched.left);
+      matched.height = Math.max(1, mBottom - matched.top);
+      matched.items.push(w);
+    } else {
+      bands.push({
+        left: w.left,
+        top: w.top,
+        width: w.width,
+        height: w.height,
+        items: [w],
+      });
+    }
+  }
+
+  // Keep word boxes tight to their own glyph bounds (no downward word extension).
+  // Attach an outer-bottom sentence hotzone strip directly beneath each word box,
+  // and extend each line band over that strip so inter-line areas never trigger full-paragraph translation.
+  bands.sort((a, b) => a.top - b.top);
+  const gaps = [];
+  for (let i = 0; i < bands.length - 1; i += 1) {
+    const gap = bands[i + 1].top - (bands[i].top + bands[i].height);
+    const maxH = Math.max(bands[i].height, bands[i + 1].height);
+    if (gap > 0 && gap <= maxH * 1.6) {
+      gaps.push(gap);
+    }
+  }
+  gaps.sort((a, b) => a - b);
+  const fallbackStripH = gaps.length
+    ? Math.max(1.5, Math.min(8, gaps[Math.floor(gaps.length / 2)]))
+    : Math.max(1.5, Math.min(6, (bands[0]?.height || 8) * 0.38));
+
+  for (let i = 0; i < bands.length; i += 1) {
+    const curr = bands[i];
+    const next = i + 1 < bands.length ? bands[i + 1] : null;
+    const currBottom = curr.top + curr.height;
+    let stripBottom = Math.min(100, currBottom + fallbackStripH);
+    if (next) {
+      const gap = next.top - currBottom;
+      const maxH = Math.max(curr.height, next.height);
+      if (gap > 0 && gap <= maxH * 1.6) {
+        stripBottom = next.top;
+      }
+    }
+    let maxBandBottom = currBottom;
+    for (const item of curr.items) {
+      const szTop = item.top + item.height;
+      const szBottom = Math.min(100, Math.max(szTop + 1, stripBottom));
+      item.sentenceZone = {
+        left: item.left,
+        top: szTop,
+        width: item.width,
+        height: Math.max(0.5, szBottom - szTop),
+      };
+      if (szBottom > maxBandBottom) {
+        maxBandBottom = szBottom;
+      }
+    }
+    curr.height = Math.max(1, maxBandBottom - curr.top);
+  }
+
+  return bands;
+}
+
 function renderTextBlocks(view, blocks) {
   view.blocks = blocks;
   view.blockLayer.replaceChildren();
@@ -611,21 +709,137 @@ function renderTextBlocks(view, blocks) {
     }
 
     const [x0, y0, x1, y1] = block.bbox;
-    const left = clamp((Math.min(x0, x1) / view.pdfWidth) * 100, 0, 100);
-    const top = clamp((Math.min(y0, y1) / view.pdfHeight) * 100, 0, 100);
-    const right = clamp((Math.max(x0, x1) / view.pdfWidth) * 100, left, 100);
-    const bottom = clamp((Math.max(y0, y1) / view.pdfHeight) * 100, top, 100);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "ocr-area";
-    button.dataset.blockId = block.block_id;
-    button.dataset.pageNumber = String(block.page);
-    button.style.left = `${left}%`;
-    button.style.top = `${top}%`;
-    button.style.width = `${Math.max(right - left, 1)}%`;
-    button.style.height = `${Math.max(bottom - top, 1)}%`;
-    button.setAttribute("aria-label", `Translate paragraph on page ${block.page}`);
-    view.blockLayer.append(button);
+    const minX = Math.min(x0, x1);
+    const minY = Math.min(y0, y1);
+    const maxX = Math.max(x0, x1);
+    const maxY = Math.max(y0, y1);
+    const blockSpanX = Math.max(maxX - minX, 1);
+    const blockSpanY = Math.max(maxY - minY, 1);
+
+    const left = clamp((minX / view.pdfWidth) * 100, 0, 100);
+    const top = clamp((minY / view.pdfHeight) * 100, 0, 100);
+    const right = clamp((maxX / view.pdfWidth) * 100, left, 100);
+    const bottom = clamp((maxY / view.pdfHeight) * 100, top, 100);
+
+    const area = document.createElement("div");
+    area.className = "ocr-area has-hotzones";
+    area.setAttribute("role", "group");
+    area.dataset.blockId = block.block_id;
+    area.dataset.pageNumber = String(block.page);
+    area.style.left = `${left}%`;
+    area.style.top = `${top}%`;
+    area.style.width = `${Math.max(right - left, 1)}%`;
+    area.style.height = `${Math.max(bottom - top, 1)}%`;
+    area.setAttribute("aria-label", `Paragraph region on page ${block.page}`);
+
+    // Paragraph trigger underneath text lines; inter-word gaps inside a line have no hotzone.
+    const paraBtn = document.createElement("button");
+    paraBtn.type = "button";
+    paraBtn.className = "ocr-hotzone ocr-paragraph-hotzone";
+    paraBtn.dataset.hoverMode = "paragraph";
+    paraBtn.dataset.blockId = block.block_id;
+    paraBtn.dataset.pageNumber = String(block.page);
+    paraBtn.setAttribute("aria-label", `Translate full paragraph on page ${block.page}`);
+
+    const wordRects = [];
+    const wordButtons = [];
+    const words = Array.isArray(block.words) ? block.words : [];
+    words.forEach((wordItem, wordIndex) => {
+      if (!wordItem?.text || !Array.isArray(wordItem.bbox) || wordItem.bbox.length < 4) {
+        return;
+      }
+      const [wx0, wy0, wx1, wy1] = wordItem.bbox;
+      const wLeft = clamp(((Math.min(wx0, wx1) - minX) / blockSpanX) * 100, 0, 100);
+      const wTop = clamp(((Math.min(wy0, wy1) - minY) / blockSpanY) * 100, 0, 100);
+      const wRight = clamp(((Math.max(wx0, wx1) - minX) / blockSpanX) * 100, wLeft, 100);
+      const wBottom = clamp(((Math.max(wy0, wy1) - minY) / blockSpanY) * 100, wTop, 100);
+      const wWidth = Math.max(wRight - wLeft, 0.5);
+      const wHeight = Math.max(wBottom - wTop, 1);
+
+      const wordBtn = document.createElement("button");
+      wordBtn.type = "button";
+      wordBtn.className = "ocr-hotzone ocr-word-hotzone";
+      wordBtn.dataset.hoverMode = "word";
+      wordBtn.dataset.word = wordItem.text;
+      wordBtn.dataset.wordIndex = String(wordIndex);
+      wordBtn.dataset.blockId = block.block_id;
+      wordBtn.dataset.pageNumber = String(block.page);
+      wordBtn.style.left = `${wLeft}%`;
+      wordBtn.style.top = `${wTop}%`;
+      wordBtn.style.width = `${wWidth}%`;
+      wordBtn.style.height = `${wHeight}%`;
+      wordBtn.setAttribute(
+        "aria-label",
+        `Translate word ${wordItem.text} on page ${block.page}`,
+      );
+      wordRects.push({
+        left: wLeft,
+        top: wTop,
+        width: wWidth,
+        height: wHeight,
+        word: wordItem.text,
+        wordIndex,
+        button: wordBtn,
+      });
+      wordButtons.push(wordBtn);
+    });
+
+    const lineBands = computePercentLineBands(wordRects);
+    const sentenceButtons = [];
+    for (const item of wordRects) {
+      const sz = item.sentenceZone;
+      if (!sz || sz.height < 0.4) {
+        continue;
+      }
+      const sentBtn = document.createElement("button");
+      sentBtn.type = "button";
+      sentBtn.className = "ocr-hotzone ocr-sentence-hotzone";
+      sentBtn.dataset.hoverMode = "sentence";
+      sentBtn.dataset.word = item.word;
+      sentBtn.dataset.wordIndex = String(item.wordIndex);
+      sentBtn.dataset.blockId = block.block_id;
+      sentBtn.dataset.pageNumber = String(block.page);
+      sentBtn.style.left = `${sz.left}%`;
+      sentBtn.style.top = `${sz.top}%`;
+      sentBtn.style.width = `${sz.width}%`;
+      sentBtn.style.height = `${sz.height}%`;
+      sentBtn.setAttribute(
+        "aria-label",
+        `Translate sentence containing ${item.word} on page ${block.page}`,
+      );
+      sentenceButtons.push(sentBtn);
+    }
+
+    const cutoutParts = ["M0,0H100V100H0Z"];
+    const lineShields = [];
+    for (const band of lineBands) {
+      cutoutParts.push(
+        `M${band.left.toFixed(2)},${band.top.toFixed(2)}h${band.width.toFixed(2)}v${band.height.toFixed(2)}h${(-band.width).toFixed(2)}Z`,
+      );
+      const shield = document.createElement("div");
+      shield.className = "ocr-line-gap-shield";
+      shield.setAttribute("aria-hidden", "true");
+      shield.style.left = `${band.left}%`;
+      shield.style.top = `${band.top}%`;
+      shield.style.width = `${band.width}%`;
+      shield.style.height = `${band.height}%`;
+      lineShields.push(shield);
+    }
+
+    const paraSvg = document.createElementNS(SVG_NS, "svg");
+    paraSvg.setAttribute("class", "ocr-paragraph-hotzone-svg");
+    paraSvg.setAttribute("viewBox", "0 0 100 100");
+    paraSvg.setAttribute("preserveAspectRatio", "none");
+    paraSvg.setAttribute("aria-hidden", "true");
+    const paraPath = document.createElementNS(SVG_NS, "path");
+    paraPath.setAttribute("class", "ocr-paragraph-hotzone-path");
+    paraPath.setAttribute("fill-rule", "evenodd");
+    paraPath.setAttribute("d", cutoutParts.join(" "));
+    paraSvg.append(paraPath);
+    paraBtn.append(paraSvg);
+
+    area.append(paraBtn, ...lineShields, ...sentenceButtons, ...wordButtons);
+    view.blockLayer.append(area);
   }
 }
 
@@ -641,10 +855,10 @@ async function ensurePageLayout(view) {
   view.layoutState = "loading";
   view.layoutPromise = (async () => {
     try {
-      const response = await api.locateTextBlocks(
-        currentDocument.document_id,
-        [view.pageNumber],
-      );
+      const response =
+        typeof api.locateInteractiveBlocks === "function"
+          ? await api.locateInteractiveBlocks(currentDocument.document_id, [view.pageNumber])
+          : await api.locateTextBlocks(currentDocument.document_id, [view.pageNumber]);
       renderTextBlocks(view, response.blocks);
       view.layoutState = "ready";
       view.statusElement.hidden = true;
@@ -866,39 +1080,116 @@ function setOcrState(state) {
   }
 }
 
+function clearHoverHighlight() {
+  activeHoverTrigger?.classList.remove("is-active");
+  activeOcrArea?.classList.remove("is-edge-active");
+}
+
+function applyHoverHighlight(trigger) {
+  clearHoverHighlight();
+  if (!trigger) {
+    activeHoverTrigger = null;
+    activeOcrArea = null;
+    activeLogicalTargetId = "";
+    return;
+  }
+  activeHoverTrigger = trigger;
+  activeOcrArea = trigger.closest(".ocr-area") || trigger;
+  activeLogicalTargetId = logicalHoverTargetId(trigger);
+  const mode = trigger.dataset.hoverMode || "paragraph";
+  if (mode === "word" || mode === "sentence") {
+    trigger.classList.add("is-active");
+  } else {
+    activeOcrArea.classList.add("is-edge-active");
+  }
+}
+
+function resolveHoverTrigger(target) {
+  if (!(target instanceof Element)) {
+    return null;
+  }
+  const hotzone = target.closest(".ocr-hotzone");
+  if (hotzone) {
+    return hotzone;
+  }
+  return target.closest(".ocr-area:not(.has-hotzones)");
+}
+
+function logicalHoverTargetId(trigger) {
+  if (!trigger) {
+    return "";
+  }
+  const blockId = trigger.dataset.blockId || "demo";
+  const mode = trigger.dataset.hoverMode || "paragraph";
+  if (mode === "word" || mode === "sentence") {
+    return `${blockId}:${mode}:${trigger.dataset.wordIndex || "0"}:${trigger.dataset.word || ""}`;
+  }
+  return `${blockId}:paragraph`;
+}
+
+function formatBubbleContent(mode, _word, translatedText) {
+  translationBubble.dataset.mode = mode;
+  return translatedText;
+}
+
 function endOcrInteraction() {
+  window.clearTimeout(hoverDwellTimer);
+  hoverDwellTimer = null;
+  window.clearTimeout(hoverExitTimer);
   window.clearTimeout(ocrTimer);
   translationController?.abort();
   translationController = null;
+  activeRequestKey = "";
+  clearHoverHighlight();
+  activeHoverTrigger = null;
   activeOcrArea = null;
+  activeLogicalTargetId = "";
+  delete translationBubble.dataset.mode;
   setOcrState("");
 }
 
-function translationRequestKey(area) {
-  if (!currentDocument?.document_id || !area.dataset.blockId) {
-    return "demo-translation";
+function translationRequestKey(trigger) {
+  const blockId = trigger.dataset.blockId;
+  const mode = trigger.dataset.hoverMode || "paragraph";
+  const word = mode === "word" || mode === "sentence" ? trigger.dataset.word || "" : "";
+  if (!currentDocument?.document_id || !blockId) {
+    return `demo-translation:${mode}:${word}`;
   }
   return [
     currentDocument.document_id,
-    area.dataset.blockId,
+    blockId,
+    mode,
+    word,
     selectedLanguage || "no-language",
     providerCacheSignature(),
   ].join(":");
 }
 
-async function performTranslation(area, x, y, requestKey) {
+async function performTranslation(trigger, x, y, requestKey) {
+  window.clearTimeout(hoverExitTimer);
   window.clearTimeout(ocrTimer);
   translationController?.abort();
-  translationController = new AbortController();
-  activeOcrArea = area;
+  const localController = new AbortController();
+  translationController = localController;
+  activeRequestKey = requestKey;
+  applyHoverHighlight(trigger);
   setPointerPosition(x, y);
   setOcrState("loading");
 
-  const blockId = area.dataset.blockId;
+  const blockId = trigger.dataset.blockId;
+  const mode = trigger.dataset.hoverMode || "paragraph";
+  const word = mode === "word" || mode === "sentence" ? (trigger.dataset.word || "").trim() : "";
+
   if (!blockId || !currentDocument?.document_id) {
     ocrTimer = window.setTimeout(() => {
-      translationBubbleText.textContent =
-        "Large pre-trained language models can retain factual knowledge, but their ability to update and inspect it remains limited.";
+      if (activeRequestKey !== requestKey) {
+        return;
+      }
+      const demoText =
+        mode === "word" && word
+          ? "语境词义示例"
+          : "Large pre-trained language models can retain factual knowledge, but their ability to update and inspect it remains limited.";
+      translationBubbleText.textContent = formatBubbleContent(mode, word, demoText);
       setOcrState("done");
     }, 650);
     return;
@@ -912,31 +1203,52 @@ async function performTranslation(area, x, y, requestKey) {
   }
 
   try {
-    const response = await api.translateTextBlocks(
-      currentDocument.document_id,
-      {
-        blockIds: [blockId],
-        targetLanguage: selectedLanguage,
-        provider: buildProviderOverride(),
-      },
-      { signal: translationController.signal },
-    );
+    const response =
+      typeof api.translateContextual === "function"
+        ? await api.translateContextual(
+            currentDocument.document_id,
+            {
+              blockIds: [blockId],
+              targetLanguage: selectedLanguage,
+              mode,
+              word: mode === "word" || mode === "sentence" ? word : null,
+              provider: buildProviderOverride(),
+            },
+            { signal: localController.signal },
+          )
+        : await api.translateTextBlocks(
+            currentDocument.document_id,
+            {
+              blockIds: [blockId],
+              targetLanguage: selectedLanguage,
+              provider: buildProviderOverride(),
+            },
+            { signal: localController.signal },
+          );
     const translation = response.translations.find((item) => item.block_id === blockId);
     const translatedText = translation?.text || "No translation returned.";
     translationCache.set(requestKey, translatedText);
-    translationBubbleText.textContent = translatedText;
+
+    if (localController.signal.aborted || activeRequestKey !== requestKey) {
+      return;
+    }
+    translationBubbleText.textContent = formatBubbleContent(mode, word, translatedText);
     clearNotice();
     setOcrState("done");
   } catch (error) {
-    if (error?.code === "request_aborted") {
+    if (error?.code === "request_aborted" || localController.signal.aborted) {
+      return;
+    }
+    if (activeRequestKey !== requestKey) {
       return;
     }
 
+    translationBubble.dataset.mode = "paragraph";
     translationBubbleText.textContent = errorMessageFor(error);
     setOcrState("done");
 
     if (error?.code === "block_not_found") {
-      const pageNumber = Number(area.dataset.pageNumber);
+      const pageNumber = Number(trigger.dataset.pageNumber);
       const pageView = pageViews.get(pageNumber);
       if (pageView) {
         pageView.layoutState = "idle";
@@ -950,20 +1262,26 @@ async function performTranslation(area, x, y, requestKey) {
   }
 }
 
-function startTranslationInteraction(area, x, y) {
-  const key = translationRequestKey(area);
+function startTranslationInteraction(trigger, x, y) {
+  window.clearTimeout(hoverExitTimer);
+  const key = translationRequestKey(trigger);
+  const mode = trigger.dataset.hoverMode || "paragraph";
+  const word = mode === "word" || mode === "sentence" ? (trigger.dataset.word || "").trim() : "";
   const cachedTranslation = translationCache.get(key);
   if (cachedTranslation !== undefined) {
-    activeOcrArea = area;
+    translationController?.abort();
+    translationController = null;
+    activeRequestKey = key;
+    applyHoverHighlight(trigger);
     setPointerPosition(x, y);
-    translationBubbleText.textContent = cachedTranslation;
+    translationBubbleText.textContent = formatBubbleContent(mode, word, cachedTranslation);
     clearNotice();
     setOcrState("done");
     return Promise.resolve(cachedTranslation);
   }
 
   return translationRequests.run(key, () =>
-    performTranslation(area, x, y, key),
+    performTranslation(trigger, x, y, key),
   );
 }
 
@@ -1047,6 +1365,9 @@ document.addEventListener("click", (event) => {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     setLanguageMenuOpen(false);
+    if (activeOcrArea || homeView.dataset.ocrState) {
+      endOcrInteraction();
+    }
   }
 });
 
@@ -1140,38 +1461,131 @@ warningTooltip.addEventListener("click", () => {
   apiKeyInput.focus();
 });
 
+const HOVER_DWELL_MS = 500;
+const STICKY_WORD_MARGIN_X = 24;
+const STICKY_WORD_MARGIN_Y = 14;
+const STICKY_PARA_MARGIN = 18;
+
+function isWithinStickyTriggerMargin(x, y, trigger) {
+  if (!trigger || !trigger.isConnected) {
+    return false;
+  }
+  const rect = trigger.getBoundingClientRect();
+  const mode = trigger.dataset.hoverMode || "paragraph";
+  const marginX = mode === "paragraph" ? STICKY_PARA_MARGIN : STICKY_WORD_MARGIN_X;
+  const marginY = mode === "paragraph" ? STICKY_PARA_MARGIN : STICKY_WORD_MARGIN_Y;
+  return (
+    x >= rect.left - marginX &&
+    x <= rect.right + marginX &&
+    y >= rect.top - marginY &&
+    y <= rect.bottom + marginY
+  );
+}
+
+function scheduleHoverTranslationInteraction(trigger, x, y) {
+  window.clearTimeout(hoverDwellTimer);
+  hoverDwellTimer = null;
+  window.clearTimeout(hoverExitTimer);
+  translationController?.abort();
+  translationController = null;
+  activeRequestKey = "";
+  applyHoverHighlight(trigger);
+  setPointerPosition(x, y);
+  setOcrState("");
+
+  const targetId = logicalHoverTargetId(trigger);
+  hoverDwellTimer = window.setTimeout(() => {
+    hoverDwellTimer = null;
+    if (activeLogicalTargetId !== targetId || !trigger.isConnected) {
+      return;
+    }
+    void startTranslationInteraction(trigger, pointerPosition.x, pointerPosition.y);
+  }, HOVER_DWELL_MS);
+}
+
 pdfPages.addEventListener("pointerover", (event) => {
-  const area = event.target.closest(".ocr-area");
-  if (!area || area.contains(event.relatedTarget)) {
+  const trigger = resolveHoverTrigger(event.target);
+  if (!trigger) {
     return;
   }
-  void startTranslationInteraction(area, event.clientX, event.clientY);
+  window.clearTimeout(hoverExitTimer);
+  const nextLogicalId = logicalHoverTargetId(trigger);
+  if (nextLogicalId && nextLogicalId === activeLogicalTargetId) {
+    applyHoverHighlight(trigger);
+    setPointerPosition(event.clientX, event.clientY);
+    return;
+  }
+  scheduleHoverTranslationInteraction(trigger, event.clientX, event.clientY);
 });
 
-pdfPages.addEventListener("pointermove", (event) => {
-  if (activeOcrArea) {
-    setPointerPosition(event.clientX, event.clientY);
+document.addEventListener("pointermove", (event) => {
+  if (!activeHoverTrigger) {
+    return;
   }
+  const hoveredTrigger = resolveHoverTrigger(event.target);
+  if (hoveredTrigger) {
+    window.clearTimeout(hoverExitTimer);
+    setPointerPosition(event.clientX, event.clientY);
+    return;
+  }
+  const isEngaged =
+    homeView.dataset.ocrState === "loading" || homeView.dataset.ocrState === "done";
+  if (
+    isEngaged &&
+    isWithinStickyTriggerMargin(event.clientX, event.clientY, activeHoverTrigger)
+  ) {
+    window.clearTimeout(hoverExitTimer);
+    setPointerPosition(event.clientX, event.clientY);
+    return;
+  }
+  window.clearTimeout(hoverDwellTimer);
+  hoverDwellTimer = null;
+  window.clearTimeout(hoverExitTimer);
+  hoverExitTimer = window.setTimeout(() => {
+    endOcrInteraction();
+  }, isEngaged ? 45 : 0);
 });
 
 pdfPages.addEventListener("pointerout", (event) => {
-  const area = event.target.closest(".ocr-area");
-  if (area && area === activeOcrArea && !area.contains(event.relatedTarget)) {
-    endOcrInteraction();
+  const trigger = resolveHoverTrigger(event.target);
+  if (!trigger) {
+    return;
   }
+  const nextTrigger = resolveHoverTrigger(event.relatedTarget);
+  if (nextTrigger) {
+    return;
+  }
+  const isEngaged =
+    homeView.dataset.ocrState === "loading" || homeView.dataset.ocrState === "done";
+  if (
+    isEngaged &&
+    isWithinStickyTriggerMargin(event.clientX, event.clientY, activeHoverTrigger)
+  ) {
+    window.clearTimeout(hoverExitTimer);
+    setPointerPosition(event.clientX, event.clientY);
+    return;
+  }
+  window.clearTimeout(hoverDwellTimer);
+  hoverDwellTimer = null;
+  window.clearTimeout(hoverExitTimer);
+  hoverExitTimer = window.setTimeout(() => {
+    endOcrInteraction();
+  }, isEngaged ? 45 : 0);
 });
 
 pdfPages.addEventListener("focusin", (event) => {
-  const area = event.target.closest(".ocr-area");
-  if (!area) {
+  const trigger = resolveHoverTrigger(event.target);
+  if (!trigger) {
     return;
   }
-  const rect = area.getBoundingClientRect();
-  void startTranslationInteraction(area, rect.right, rect.bottom);
+  const rect = trigger.getBoundingClientRect();
+  void startTranslationInteraction(trigger, rect.right, rect.bottom);
 });
 
 pdfPages.addEventListener("focusout", (event) => {
-  if (event.target.closest(".ocr-area") === activeOcrArea) {
+  const trigger = resolveHoverTrigger(event.target);
+  const nextTrigger = resolveHoverTrigger(event.relatedTarget);
+  if (trigger && (!nextTrigger || logicalHoverTargetId(nextTrigger) !== activeLogicalTargetId)) {
     endOcrInteraction();
   }
 });

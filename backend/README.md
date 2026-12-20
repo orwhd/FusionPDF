@@ -1,51 +1,37 @@
-# FusionPDF Backend
+# FusionPDF Backend (Local-First Translation)
 
-FastAPI backend for the FusionPDF Chrome extension. It implements only the
-required flow: PDF upload, paragraph text-block location with PaddleOCR
-`PP-DocLayout_plus-L`, and image-based translation through an
-OpenAI-compatible chat completion API.
+FastAPI backend for the FusionPDF Chrome extension. It runs **100% locally** without calling external cloud translation APIs:
 
-The backend deliberately excludes formula recognition, table extraction, chart
-understanding, document analysis, local translation models, user accounts, and
-database persistence.
+1. **Layout Detection**: Locates translatable body paragraphs, abstracts, and figure captions with PaddleOCR `PP-DocLayout_plus-L`.
+2. **Native Text Extraction (`BlockExtractor`)**: Extracts and normalizes native PDF text via PyMuPDF (`<2 ms`, de-hyphenating wrapped academic columns, preserving list breaks, and detecting missing/garbled text layers for Phase 2 OCR/vision fallback).
+3. **Priority Dual-Queue Scheduler (`PriorityTranslationScheduler`)**:
+   - **P0 Hover Preemption**: Immediate priority for hovered blocks; aborts active token generation instantly if the user moves the pointer away (`AbortController` disconnect).
+   - **P1 Background Page Prefetch**: Silently pre-translates remaining blocks on visible pages into the active session target language so subsequent hovers hit memory cache in `0 ms`.
+4. **Managed Local `llama.cpp` Engine (`LlamaCppEngine`)**: Supervises a local `llama-server` child process with Apple Metal / GPU acceleration, supporting **Google TranslateGemma-4B** (55 languages, default) and **Tencent Hy-MT2-1.8B** (38 languages).
 
-## Run
+## Quick Start (macOS / Apple Silicon)
 
 ```bash
+# 1. Install llama.cpp (provides Metal-accelerated llama-server)
+brew install llama.cpp
+
+# 2. Set up Python environment & download default GGUF model (TranslateGemma-4B Q4_K_M)
 cd backend
-python3 -m venv .venv
+uv venv .venv --python 3.11
 source .venv/bin/activate
-python -m pip install -e '.[dev]'
-cp .env.example .env
+uv pip install -e '.[dev]'
+python3 scripts/setup_local_model.py --preset translategemma
+# (Optional lighter 1.1 GB model: python3 scripts/setup_local_model.py --preset hy-mt)
+
+# 3. Start local backend
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-OpenAPI is available at `http://127.0.0.1:8000/docs`. The shared contract is in
-`../contracts/openapi.yaml`.
+OpenAPI docs are available at `http://127.0.0.1:8000/docs`. Note that in local-first mode, `/api/v1/health` reports `translation_configured: true` automatically once `llama-server` and the local `.gguf` file are present—no API key or URL is needed in the frontend sidebar.
 
-## Test
+## Tests
 
 ```bash
 cd backend
 pytest
-```
-
-The tests use fake layout and translation services, so they do not download or
-execute the Paddle model.
-
-## Layout model configuration
-
-`PP-DocLayout_plus-L` remains the default because the PicoDet alternative has a
-blocking paragraph-recall regression. PicoDet can be selected explicitly for
-experiments, but it is not considered a drop-in replacement:
-
-```bash
-LAYOUT_MODEL_NAME=PicoDet-S_layout_17cls LAYOUT_CONFIDENCE_THRESHOLD=0.4
-```
-
-See `docs/picodet-layout-regression.md` for the exact two-paragraph regression,
-raw boxes, and parameter matrix. Run the reproducible integration script with:
-
-```bash
-python3 scripts/picodet_layout_regression.py --output /private/tmp/picodet-layout-regression.json
 ```

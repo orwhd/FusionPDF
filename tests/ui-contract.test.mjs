@@ -72,3 +72,15 @@ test("provider construction and capability updates share the app integration pat
   assert.match(app, /applyModelCapabilities\(result\)/);
   assert.ok((app.match(/translationCache\.clear\(\)/g) || []).length >= 3);
 });
+
+test("hover translation hotzones render in 50% opacity blue and separate paragraph vs word modes", () => {
+  assert.match(css, /--hotzone-blue-50:\s*rgba\(59,\s*130,\s*246,\s*0\.5\)/);
+  assert.match(css, /--hotzone-edge-blue-50:\s*rgba\(37,\s*99,\s*235,\s*0\.5\)/);
+  assert.match(css, /\.ocr-paragraph-hotzone/);
+  assert.match(css, /\.ocr-word-hotzone/);
+  assert.match(app, /paraBtn\.dataset\.hoverMode\s*=\s*"paragraph"/);
+  assert.match(app, /wordBtn\.dataset\.hoverMode\s*=\s*"word"/);
+  assert.match(app, /api\.locateInteractiveBlocks/);
+  assert.match(app, /api\.translateContextual/);
+  assert.doesNotMatch(app, /\$\{word\}\s*→\s*\$\{translatedText\}/);
+});

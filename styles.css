@@ -18,6 +18,13 @@
   --font-body: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --translation-bubble-font-size: 12px;
   --translation-bubble-line-height: 18px;
+  --hotzone-blue-50: rgba(59, 130, 246, 0.5);
+  --hotzone-sentence-50: rgba(14, 165, 233, 0.5);
+  --hotzone-edge-blue-50: rgba(37, 99, 235, 0.5);
+  --hotzone-active-outline: rgba(29, 78, 216, 0.95);
+  --hotzone-sentence-outline: rgba(2, 132, 199, 0.95);
+  --hotzone-edge-thickness: 7px;
+  --hotzone-edge-outset: 5px;
 }
 
 * {
@@ -951,10 +958,10 @@ input:focus-visible,
   width: 333px;
   height: 234px;
   padding: 0;
-  border: 1px solid rgba(0, 0, 0, 0.2);
+  border: 1px solid rgba(37, 99, 235, 0.5);
   border-radius: 0;
   cursor: default;
-  background: rgba(231, 224, 236, 0.45);
+  background: var(--hotzone-blue-50);
   transition:
     background-color 120ms ease-out,
     border-color 120ms ease-out;
@@ -962,8 +969,97 @@ input:focus-visible,
 
 .ocr-area:hover,
 .ocr-area:focus-visible {
-  border-color: rgba(103, 80, 164, 0.76);
-  background: rgba(231, 224, 236, 0.68);
+  border-color: var(--hotzone-active-outline);
+  background: var(--hotzone-blue-50);
+}
+
+.ocr-area.has-hotzones,
+.ocr-area.has-hotzones:hover,
+.ocr-area.has-hotzones:focus-visible {
+  border: none;
+  background: transparent;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.ocr-hotzone {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: none;
+  cursor: default;
+  pointer-events: auto;
+  background: var(--hotzone-blue-50);
+  transition:
+    outline-color 100ms ease-out,
+    box-shadow 100ms ease-out;
+}
+
+.ocr-paragraph-hotzone {
+  z-index: 3;
+  inset: 0;
+  background: transparent;
+}
+
+.ocr-line-gap-shield {
+  position: absolute;
+  z-index: 4;
+  pointer-events: auto;
+  background: transparent;
+}
+
+.ocr-paragraph-hotzone-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.ocr-paragraph-hotzone-path {
+  fill: var(--hotzone-edge-blue-50);
+}
+
+.ocr-area.is-edge-active::after {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  border: 1.5px solid var(--hotzone-active-outline);
+  pointer-events: none;
+  content: "";
+}
+
+.ocr-paragraph-hotzone:focus-visible {
+  outline: 2px solid var(--hotzone-active-outline);
+  outline-offset: 1px;
+}
+
+.ocr-word-hotzone {
+  z-index: 6;
+  border-radius: 2px 2px 0 0;
+  background: var(--hotzone-blue-50);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
+}
+
+.ocr-sentence-hotzone {
+  z-index: 5;
+  border-radius: 0 0 2px 2px;
+  background: var(--hotzone-sentence-50);
+  box-shadow: inset 0 -1px 0 rgba(2, 132, 199, 0.55);
+}
+
+.ocr-word-hotzone:hover,
+.ocr-word-hotzone:focus-visible,
+.ocr-word-hotzone.is-active {
+  outline: 1.5px solid var(--hotzone-active-outline);
+  outline-offset: 0;
+}
+
+.ocr-sentence-hotzone:hover,
+.ocr-sentence-hotzone:focus-visible,
+.ocr-sentence-hotzone.is-active {
+  outline: 1.5px solid var(--hotzone-sentence-outline);
+  outline-offset: 0;
 }
 
 .pointer-translation-layer {
@@ -998,7 +1094,8 @@ input:focus-visible,
   position: absolute;
   top: 0;
   left: 0;
-  width: min(446px, calc(100vw - 16px));
+  width: fit-content;
+  max-width: min(446px, calc(100vw - 16px));
   padding: 18px 24px 12px;
   border-radius: 28px;
   opacity: 0;
@@ -1016,6 +1113,20 @@ input:focus-visible,
   letter-spacing: 0.5px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.translation-bubble[data-mode="word"] {
+  width: fit-content;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: 12px 18px;
+  border-radius: 20px;
+}
+
+.translation-bubble[data-mode="sentence"] {
+  width: fit-content;
+  max-width: min(446px, calc(100vw - 16px));
+  padding: 14px 20px;
+  border-radius: 22px;
 }
 
 .home-view[data-ocr-state="loading"] .pointer-loading-indicator {
@@ -1140,8 +1251,15 @@ input:focus-visible,
   }
 
   .ocr-area {
-    border-color: rgba(208, 188, 255, 0.46);
-    background: rgba(208, 188, 255, 0.18);
+    border-color: rgba(37, 99, 235, 0.5);
+    background: var(--hotzone-blue-50);
+  }
+
+  .ocr-area.has-hotzones,
+  .ocr-area.has-hotzones:hover,
+  .ocr-area.has-hotzones:focus-visible {
+    border: none;
+    background: transparent;
   }
 
 }

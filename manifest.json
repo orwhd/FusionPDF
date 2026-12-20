@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "FusionPDF",
-  "version": "1.0.0",
-  "description": "Read and translate PDF documents without leaving the page.",
+  "version": "1.1.0",
+  "description": "Hover-translate webpages and PDFs locally with paragraph-edge and contextual word hotzones.",
   "minimum_chrome_version": "114",
   "icons": {
     "16": "icons/icon16.png",
@@ -11,7 +11,8 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Open FusionPDF",
+    "default_title": "FusionPDF",
+    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -23,11 +24,21 @@
     "service_worker": "background.js",
     "type": "module"
   },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/web-translator.js"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
   "permissions": [
     "storage",
     "contextMenus"
   ],
   "host_permissions": [
+    "http://127.0.0.1:18100/*",
     "http://127.0.0.1:8000/*"
   ]
 }

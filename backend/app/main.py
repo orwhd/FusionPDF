@@ -78,6 +78,9 @@ def create_app(
                 on_remove=services.translation.invalidate_document,
             )
         )
+        warmup_task: Optional[asyncio.Task[None]] = None
+        if hasattr(services.translation, "startup_warmup"):
+            warmup_task = asyncio.create_task(services.translation.startup_warmup())
         try:
             yield
         finally:
@@ -85,11 +88,17 @@ def create_app(
             cleanup_task.cancel()
             with suppress(asyncio.CancelledError):
                 await cleanup_task
+            if warmup_task is not None and not warmup_task.done():
+                warmup_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await warmup_task
+            if hasattr(services.translation, "shutdown"):
+                await services.translation.shutdown()
 
     app = FastAPI(
         title=app_settings.app_name,
         version=app_settings.app_version,
-        description="Backend for PDF upload, text-block location, and paragraph translation.",
+        description="Local-first backend for PDF upload, text-block location, and offline paragraph translation.",
         lifespan=lifespan,
     )
     app.state.services = services

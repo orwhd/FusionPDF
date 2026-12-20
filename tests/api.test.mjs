@@ -207,3 +207,56 @@ test("provider storage keeps API keys out of localStorage", async () => {
   });
   assert.equal(extensionData.has("fusionpdf.apiKey"), false);
 });
+
+test("v2 interactive layout and contextual word/paragraph translation endpoints", async () => {
+  const calls = [];
+  const apiClient = new FusionPdfApi({
+    baseUrl: "http://127.0.0.1:18100/api/v1",
+    fetchImpl: async (url, options) => {
+      calls.push({ url, method: options.method, body: JSON.parse(options.body) });
+      if (url.endsWith("/text-blocks")) {
+        return jsonResponse(200, {
+          document_id: "doc-1",
+          page_count: 1,
+          blocks: [
+            {
+              block_id: "b-1",
+              page: 1,
+              label: "text",
+              bbox: [40, 80, 300, 140],
+              confidence: 0.99,
+              words: [{ text: "kernel", bbox: [120, 90, 160, 105] }],
+            },
+          ],
+        });
+      }
+      return jsonResponse(200, {
+        document_id: "doc-1",
+        target_language: "Simplified Chinese",
+        mode: "word",
+        word: "kernel",
+        translations: [{ block_id: "b-1", text: "内核" }],
+      });
+    },
+  });
+
+  const layout = await apiClient.locateInteractiveBlocks("doc-1", [1]);
+  assert.equal(calls[0].url, "http://127.0.0.1:18100/api/v2/documents/doc-1/text-blocks");
+  assert.equal(layout.blocks[0].words[0].text, "kernel");
+
+  const wordResult = await apiClient.translateContextual("doc-1", {
+    blockIds: ["b-1"],
+    targetLanguage: "Simplified Chinese",
+    mode: "word",
+    word: "kernel",
+  });
+  assert.equal(calls[1].url, "http://127.0.0.1:18100/api/v2/documents/doc-1/translations");
+  assert.deepEqual(calls[1].body, {
+    block_ids: ["b-1"],
+    target_language: "Simplified Chinese",
+    source_language: "auto",
+    mode: "word",
+    word: "kernel",
+  });
+  assert.equal(wordResult.translations[0].text, "内核");
+});

@@ -14,18 +14,18 @@ def ensure_document(client: TestClient, pdf_bytes: bytes) -> str:
     return response.json()["document_id"]
 
 
-def test_health(client: TestClient) -> None:
+def test_health_reports_local_translation_ready(client: TestClient) -> None:
     response = client.get("/api/v1/health")
     assert response.status_code == 200
     assert response.json() == {
         "status": "ok",
         "version": "0.1.0",
         "layout_backend": "paddleocr",
-        "translation_configured": False,
+        "translation_configured": True,
     }
 
 
-def test_document_layout_and_translation_flow(
+def test_document_layout_and_zero_api_key_translation_flow(
     client: TestClient, pdf_bytes: bytes
 ) -> None:
     document_id = ensure_document(client, pdf_bytes)
@@ -40,36 +40,23 @@ def test_document_layout_and_translation_flow(
     assert blocks[0]["label"] == "text"
     assert blocks[0]["page"] == 1
 
-    provider_response = client.post(
-        "/api/v1/providers/test",
-        json={
-            "provider": {
-                "base_url": "https://example.com/v1",
-                "api_key": "secret",
-                "model": "vision-model",
-            }
-        },
-    )
+    provider_response = client.post("/api/v1/providers/test", json={})
     assert provider_response.status_code == 200
     assert provider_response.json() == {
         "ok": True,
-        "model": "vision-model",
-        "message": "OK",
+        "model": "local-test-gguf",
+        "message": "Local llama.cpp engine ready",
         "supports_reasoning": False,
         "supports_reasoning_effort": False,
         "reasoning_effort_values": [],
     }
 
+    # No provider URL or API key required from the frontend!
     translation_response = client.post(
         f"/api/v1/documents/{document_id}/translations",
         json={
             "block_ids": [blocks[0]["block_id"]],
             "target_language": "Simplified Chinese",
-            "provider": {
-                "base_url": "https://example.com/v1",
-                "api_key": "secret",
-                "model": "vision-model",
-            },
         },
     )
     assert translation_response.status_code == 200
