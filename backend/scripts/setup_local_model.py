@@ -128,8 +128,13 @@ def main() -> int:
     parser.add_argument(
         "--preset",
         choices=sorted(PRESETS.keys()),
-        default="translategemma",
-        help="Model preset to download and configure (default: translategemma)",
+        default="hy-mt",
+        help="Model preset to download and configure (default: hy-mt)",
+    )
+    parser.add_argument(
+        "--custom-model",
+        default="",
+        help="Path to a local GGUF file (e.g. a fine-tuned HY-MT GGUF) to copy/configure into backend/models/",
     )
     parser.add_argument(
         "--hf-endpoint",
@@ -144,8 +149,32 @@ def main() -> int:
     args = parser.parse_args()
 
     preset = PRESETS[args.preset]
-    destination = MODELS_DIR / preset.filename
     llama_bin = shutil.which("llama-server")
+
+    if args.custom_model:
+        src = Path(args.custom_model).expanduser().resolve()
+        if not src.is_file():
+            print(f"ERROR: custom model file not found: {src}", file=sys.stderr)
+            return 1
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        destination = MODELS_DIR / src.name
+        if src != destination.resolve():
+            print(f"Copying custom model to {destination} ...")
+            shutil.copy2(src, destination)
+        custom_preset = ModelPreset(
+            profile=preset.profile,
+            model_id=destination.stem.lower(),
+            repo_id="local",
+            filename=destination.name,
+            description=f"Local custom GGUF ({destination.name})",
+        )
+        update_env_file(custom_preset, destination)
+        print(f"Configured {ENV_PATH} for local GGUF: {destination.name} (profile={custom_preset.profile}).")
+        if not llama_bin:
+            print("Next step: install llama.cpp (`brew install llama.cpp`) before starting uvicorn.")
+        return 0
+
+    destination = MODELS_DIR / preset.filename
 
     print(f"Target preset : {preset.description}")
     print(f"Model path    : {destination}")
