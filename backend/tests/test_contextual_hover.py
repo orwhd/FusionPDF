@@ -478,4 +478,15 @@ def test_hymt_sentence_prompt_excludes_prose_context_and_guards_leakage() -> Non
     assert "744" not in prompt_text
     assert source_sentence in prompt_text
 
+    from app.services.context_builder import extract_exact_sentence
+
+    assert (
+        extract_exact_sentence("I want to shop; I want to sleep;", "sleep")
+        == "I want to sleep"
+    )
+    assert (
+        extract_exact_sentence("我想购物；我想睡觉；", "睡觉")
+        == "我想睡觉"
+    )
+
 

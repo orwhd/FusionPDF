@@ -1461,6 +1461,7 @@ warningTooltip.addEventListener("click", () => {
   apiKeyInput.focus();
 });
 
+const WORD_HOVER_DWELL_MS = 0;
 const HOVER_DWELL_MS = 500;
 const STICKY_WORD_MARGIN_X = 24;
 const STICKY_WORD_MARGIN_Y = 14;
@@ -1493,6 +1494,13 @@ function scheduleHoverTranslationInteraction(trigger, x, y) {
   setPointerPosition(x, y);
   setOcrState("");
 
+  const mode = trigger.dataset.hoverMode || "paragraph";
+  const dwellMs = mode === "word" ? WORD_HOVER_DWELL_MS : HOVER_DWELL_MS;
+  if (dwellMs <= 0) {
+    void startTranslationInteraction(trigger, x, y);
+    return;
+  }
+
   const targetId = logicalHoverTargetId(trigger);
   hoverDwellTimer = window.setTimeout(() => {
     hoverDwellTimer = null;
@@ -1500,7 +1508,7 @@ function scheduleHoverTranslationInteraction(trigger, x, y) {
       return;
     }
     void startTranslationInteraction(trigger, pointerPosition.x, pointerPosition.y);
-  }, HOVER_DWELL_MS);
+  }, dwellMs);
 }
 
 pdfPages.addEventListener("pointerover", (event) => {

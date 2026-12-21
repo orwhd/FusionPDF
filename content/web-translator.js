@@ -30,6 +30,7 @@
   const EDGE_THICKNESS = 7;
   const EDGE_OUTSET = 5;
   const EDGE_INSET = EDGE_THICKNESS - EDGE_OUTSET; // 2px inside bounding rect
+  const WORD_HOVER_DWELL_MS = 0;
   const HOVER_DWELL_MS = 500;
   const STICKY_WORD_MARGIN_X = 24;
   const STICKY_WORD_MARGIN_Y = 14;
@@ -146,9 +147,11 @@
       while (s < e && /\s/.test(text[s])) s += 1;
       while (e > s && /\s/.test(text[e - 1])) e -= 1;
       if (e > s) {
+        const rawSlice = text.slice(s, e);
+        const cleanText = rawSlice.replace(/[;；]+$/, "").trim() || rawSlice;
         spans.push({
           index: spans.length,
-          text: text.slice(s, e),
+          text: cleanText,
           start: s,
           end: e,
         });
@@ -158,7 +161,7 @@
 
     for (let i = 0; i < len; i += 1) {
       const ch = text[i];
-      if (ch === "。" || ch === "！" || ch === "？") {
+      if (ch === "。" || ch === "！" || ch === "？" || ch === "；") {
         let endIdx = i + 1;
         while (endIdx < len && /[”’"'\)\]\u300D\u300F\u3011]/.test(text[endIdx])) {
           endIdx += 1;
@@ -167,7 +170,7 @@
         i = endIdx - 1;
         continue;
       }
-      if (ch === "." || ch === "!" || ch === "?") {
+      if (ch === "." || ch === "!" || ch === "?" || ch === ";") {
         // Avoid splitting decimal numbers like 3.14 or dotted identifiers like v1.2.
         if (ch === "." && i > 0 && i + 1 < len && /\d/.test(text[i - 1]) && /\d/.test(text[i + 1])) {
           continue;
@@ -928,6 +931,7 @@
     clusterPdfWordsIntoParagraphs,
     hitTestHotzones,
     isWithinStickyMargin,
+    WORD_HOVER_DWELL_MS,
     HOVER_DWELL_MS,
     EDGE_THICKNESS,
     EDGE_OUTSET,
@@ -2216,13 +2220,19 @@
     delete bubbleEl.dataset.headingLevel;
     setOverlayState("");
 
+    const dwellMs = hit.mode === "word" ? WORD_HOVER_DWELL_MS : HOVER_DWELL_MS;
+    if (dwellMs <= 0) {
+      void triggerHoverTranslation(hit, clientX, clientY);
+      return;
+    }
+
     dwellTimer = window.setTimeout(() => {
       dwellTimer = null;
       if (activeTargetKey !== nextLogicalKey || !settings.enabled) {
         return;
       }
       void triggerHoverTranslation(hit, pointerPos.x, pointerPos.y);
-    }, HOVER_DWELL_MS);
+    }, dwellMs);
   }
 
   function targetIdentityKey(hit) {

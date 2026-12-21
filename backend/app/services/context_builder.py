@@ -17,7 +17,7 @@ TranslationMode = Literal["paragraph", "sentence", "word"]
 
 _ARXIV_STAMP_RE = re.compile(r"^arXiv:\d{4}\.\d+", re.IGNORECASE)
 _SENTENCE_SPLIT_RE = re.compile(
-    r"(?<=[.!?。！？；])\s+|(?<=[。！？；])"
+    r"(?<=[.!?;。！？；])\s+|(?<=[。！？；])"
 )
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -61,7 +61,9 @@ def extract_enclosing_sentence(
         return _truncate_head(cleaned_para, max_chars)
 
     raw_sentences = [
-        s.strip() for s in _SENTENCE_SPLIT_RE.split(cleaned_para) if s and s.strip()
+        s.strip().rstrip(";；").strip()
+        for s in _SENTENCE_SPLIT_RE.split(cleaned_para)
+        if s and s.strip().rstrip(";；").strip()
     ]
     if not raw_sentences:
         return _truncate_head(cleaned_para, max_chars)
@@ -125,7 +127,9 @@ def extract_exact_sentence(
     if not cleaned_para:
         return ""
     raw_sentences = [
-        s.strip() for s in _SENTENCE_SPLIT_RE.split(cleaned_para) if s and s.strip()
+        s.strip().rstrip(";；").strip()
+        for s in _SENTENCE_SPLIT_RE.split(cleaned_para)
+        if s and s.strip().rstrip(";；").strip()
     ]
     if not raw_sentences:
         return _truncate_head(cleaned_para, max_chars)
@@ -161,7 +165,9 @@ def _sibling_context_excluding_sentence(
     if not cleaned_sent or cleaned_para == cleaned_sent:
         return ""
     raw_sentences = [
-        s.strip() for s in _SENTENCE_SPLIT_RE.split(cleaned_para) if s and s.strip()
+        s.strip().rstrip(";；").strip()
+        for s in _SENTENCE_SPLIT_RE.split(cleaned_para)
+        if s and s.strip().rstrip(";；").strip()
     ]
     siblings = [
         s for s in raw_sentences if s.lower() != cleaned_sent.lower()

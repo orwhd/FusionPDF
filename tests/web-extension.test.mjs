@@ -77,6 +77,18 @@ test("website hit-testing keeps words tight, maps under-word strip to enclosing 
   assert.equal(sentences[0].text, "See Fig. 2 (e.g. lr=0.01) for radial kernel.");
   assert.equal(sentences[1].text, "Spaces separate linear boundaries.");
 
+  const semicolonSents = core.splitSentencesWithSpans(
+    "I want to shop; I want to sleep;",
+  );
+  assert.equal(semicolonSents.length, 2);
+  assert.equal(semicolonSents[0].text, "I want to shop");
+  assert.equal(semicolonSents[1].text, "I want to sleep");
+
+  const cjkSemicolonSents = core.splitSentencesWithSpans("我想购物；我想睡觉；");
+  assert.equal(cjkSemicolonSents.length, 2);
+  assert.equal(cjkSemicolonSents[0].text, "我想购物");
+  assert.equal(cjkSemicolonSents[1].text, "我想睡觉");
+
   const words = [
     // Line 1 (y = 120..138): Sentence 0
     { word: "radial", left: 110, top: 120, right: 165, bottom: 138, width: 55, height: 18 },
@@ -199,8 +211,9 @@ test("ePDF spatial clustering separates two columns, rejoins split fragments, an
   assert.equal(paragraphs[2].text, "Kernel methods scale well.");
 });
 
-test("website overlay uses 50% opacity blue hotzones, hug-text bubble, larger heading font, and 0.5s dwell", () => {
+test("website overlay uses 50% opacity blue hotzones, hug-text bubble, larger heading font, instant word lookup, and 0.5s sentence/paragraph dwell", () => {
   const core = loadWebCore();
+  assert.equal(core.WORD_HOVER_DWELL_MS, 0);
   assert.equal(core.HOVER_DWELL_MS, 500);
   assert.match(contentSource, /--hotzone-blue-50:\s*rgba\(59,\s*130,\s*246,\s*0\.5\)/);
   assert.match(contentSource, /--hotzone-edge-blue-50:\s*rgba\(37,\s*99,\s*235,\s*0\.5\)/);

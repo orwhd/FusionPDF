@@ -5,9 +5,9 @@ Local-first hover translation for **any webpage**, **web ePDF viewers** (PDF.js 
 ## Key Features
 
 - **3-Tier Hover Hotzones (Zero DOM Mutation)**
-  - **Word (`word`)**: Hover directly on a word for `0.5s` to translate its contextual meaning.
-  - **Sentence (`sentence`)**: Hover in the outer-bottom strip directly beneath a word to highlight and translate the enclosing sentence (handles multi-line sentences and abbreviations like `Fig.`, `e.g.`, `et al.`).
-  - **Paragraph (`paragraph`)**: Hover on the paragraph outer margin or trailing blank space to translate the full paragraph.
+  - **Word (`word`)**: Hover directly on a word to translate its contextual meaning immediately.
+  - **Sentence (`sentence`)**: Hover in the outer-bottom strip directly beneath a word (`0.5s`) to highlight and translate the enclosing sentence or semicolon-separated clause (handles multi-line sentences and abbreviations like `Fig.`, `e.g.`, `et al.`).
+  - **Paragraph (`paragraph`)**: Hover on the paragraph outer margin or trailing blank space (`0.5s`) to translate the full paragraph.
   - Clean inter-word gaps with sticky cursor tracking once a translation is active.
 - **100% Local Translation Backend**: Runs `Hy-MT3-1.8B` (default, 102 languages, ~1.26 GiB) or `TranslateGemma-4B` (55 languages) locally via `llama-server` with Metal / GPU acceleration.
 - **Right-Click & Popup Controls**: Toggle website hover translation or the 50%-opacity blue debug hotzones directly from the Chrome right-click context menu or extension popup.
@@ -55,7 +55,7 @@ Useful options:
 1. Open `chrome://extensions/` in Chrome (or Chromium / Arc / Edge).
 2. Enable **Developer mode** (top right).
 3. Click **Load unpacked** and select this repository root directory.
-4. Open any webpage and hover on a word, the strip directly below a word (sentence), or a paragraph edge for `0.5s`!
+4. Open any webpage and hover directly on a word (instant), or pause `0.5s` on the strip below a word (sentence) or a paragraph edge (full paragraph)!
    - Right-click any page to toggle **显示 50% 蓝色热区** or **网页悬浮翻译**.
    - Click the toolbar icon to switch target language, font size, or open the local PDF reader.
 
