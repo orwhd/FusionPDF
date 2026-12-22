@@ -17,6 +17,7 @@ DEFAULT_LAYOUT_CONFIDENCE_THRESHOLD = 0.6
 DEFAULT_LOCAL_MODEL_FILENAME = "translategemma-4b-it.Q4_K_M.gguf"
 DEFAULT_LOCAL_MT_PROFILE = "translategemma"
 VALID_MT_PROFILES = ("translategemma", "hy-mt", "generic")
+VALID_OCR_BACKENDS = ("auto", "rapidocr", "paddleocr")
 
 
 def _env_int(
@@ -80,7 +81,7 @@ def _resolve_optional_path(raw: str) -> Optional[Path]:
 def _detect_default_threads() -> Tuple[int, int]:
     total_cpus = os.cpu_count() or 4
     perf_cores = min(4, total_cpus)
-    if os.uname().sysname == "Darwin":
+    if hasattr(os, "uname") and os.uname().sysname == "Darwin":
         try:
             out = subprocess.check_output(
                 ["sysctl", "-n", "hw.perflevel0.physicalcpu"],
@@ -133,6 +134,7 @@ class Settings:
     llama_threads_batch: int = 8
     llama_parallel_slots: int = 6
     enable_parallel_chunking: bool = True
+    ocr_backend: str = "auto"
 
     @property
     def llama_binary_resolved(self) -> Optional[str]:
@@ -188,6 +190,12 @@ class Settings:
         if profile not in VALID_MT_PROFILES:
             raise ValueError(
                 f"LOCAL_MT_PROFILE must be one of {', '.join(VALID_MT_PROFILES)}"
+            )
+
+        ocr_backend = values.get("OCR_BACKEND", "auto").strip().lower() or "auto"
+        if ocr_backend not in VALID_OCR_BACKENDS:
+            raise ValueError(
+                f"OCR_BACKEND must be one of {', '.join(VALID_OCR_BACKENDS)}"
             )
 
         local_model_id = (
@@ -269,4 +277,5 @@ class Settings:
             enable_parallel_chunking=_env_bool(
                 values, "ENABLE_PARALLEL_CHUNKING", True
             ),
+            ocr_backend=ocr_backend,
         )

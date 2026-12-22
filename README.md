@@ -9,7 +9,7 @@ Local-first hover translation for **any webpage**, **web ePDF viewers** (PDF.js 
   - **Sentence (`sentence`)**: Hover in the outer-bottom strip directly beneath a word (`0.5s`) to highlight and translate the enclosing sentence or semicolon-separated clause (handles multi-line sentences and abbreviations like `Fig.`, `e.g.`, `et al.`).
   - **Paragraph (`paragraph`)**: Hover on the paragraph outer margin or trailing blank space (`0.5s`) to translate the full paragraph.
   - Clean inter-word gaps with sticky cursor tracking once a translation is active.
-- **100% Local Translation Backend**: Runs `Hy-MT3-1.8B` (default, 102 languages, ~1.26 GiB) or `TranslateGemma-4B` (55 languages) locally via `llama-server` with Metal / GPU acceleration.
+- **100% Local Translation & Lightweight Image OCR**: Runs `Hy-MT3-1.8B` (default, 102 languages, ~1.26 GiB) or `TranslateGemma-4B` (55 languages) locally via `llama-server`, plus lightweight `RapidOCR` (ONNX) to hover-translate text inside webpage `<img>` / `<canvas>` elements (auto-hover on large images or right-click **识别图片文字 (OCR)**).
 - **Right-Click & Popup Controls**: Toggle website hover translation or the 50%-opacity blue debug hotzones directly from the Chrome right-click context menu or extension popup.
 - **Dedicated Local PDF Reader**: Open local PDFs in a full tab from the popup or context menu with PDF.js rendering and optional PaddleOCR layout/OCR support.
 
