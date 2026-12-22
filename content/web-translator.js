@@ -61,6 +61,7 @@
   const LATIN_WORD_RE = /[A-Za-z\u00C0-\u024F0-9]+(?:[-'’][A-Za-z\u00C0-\u024F0-9]+)*/g;
   const HAS_ALPHA_RE = /[A-Za-z\u00C0-\u024F]/;
   const CJK_RUN_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]+/g;
+  const HAS_CJK_CHAR_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/;
 
   function normalizeText(raw) {
     return String(raw || "").replace(/\s+/g, " ").trim();
@@ -698,10 +699,44 @@
     };
   }
 
-  function clusterPdfWordsIntoParagraphs(rawWords, containerEl = null) {
+  function clusterPdfWordsIntoParagraphs(rawWords, containerEl = null, verbatimLines = null) {
     const lines = groupPdfWordsIntoLines(rawWords);
     if (!lines.length) {
       return [];
+    }
+
+    if (Array.isArray(verbatimLines) && verbatimLines.length) {
+      for (const line of lines) {
+        let bestMatch = null;
+        let bestScore = 0;
+        for (const vLine of verbatimLines) {
+          const text = String(vLine?.text || "").trim();
+          if (!text) {
+            continue;
+          }
+          const vOverlap =
+            Math.min(line.bottom, vLine.bottom) - Math.max(line.top, vLine.top);
+          const minH = Math.max(1, Math.min(line.height, vLine.height));
+          if (vOverlap / minH < 0.35) {
+            continue;
+          }
+          const hOverlap =
+            Math.min(line.right, vLine.right) - Math.max(line.left, vLine.left);
+          const minW = Math.max(1, Math.min(line.width, vLine.width));
+          if (hOverlap / minW < 0.35) {
+            continue;
+          }
+          const score = (vOverlap / minH) * (hOverlap / minW);
+          if (score > bestScore) {
+            bestScore = score;
+            bestMatch = text;
+          }
+        }
+        if (bestMatch) {
+          line.text = bestMatch;
+          line.trailingHyphen = /[A-Za-z\u00C0-\u024F0-9]-$/.test(bestMatch);
+        }
+      }
     }
 
     const sortedHeights = lines.map((l) => l.height).sort((a, b) => a - b);
@@ -805,20 +840,25 @@
         if (
           prevLine?.trailingHyphen &&
           line.words.length > 0 &&
-          LOWER_LATIN_START_RE.test(line.words[0].word)
+          /^[A-Za-z0-9\u00DF-\u024F]/.test(lineText)
         ) {
           const prevWordObj = prevLine.words[prevLine.words.length - 1];
           const currWordObj = line.words[0];
-          const prevBase = prevWordObj.word.replace(/-$/, "");
+          const stripHyphen = LOWER_LATIN_START_RE.test(lineText);
+          const prevBase = stripHyphen
+            ? prevWordObj.word.replace(/-$/, "")
+            : prevWordObj.word;
           const rejoined = `${prevBase}${currWordObj.word}`;
           prevWordObj.word = rejoined;
           currWordObj.word = rejoined;
 
           if (textParts.length) {
-            textParts[textParts.length - 1] = textParts[textParts.length - 1].replace(
-              /-$/,
-              "",
-            );
+            if (stripHyphen) {
+              textParts[textParts.length - 1] = textParts[textParts.length - 1].replace(
+                /-$/,
+                "",
+              );
+            }
             textParts[textParts.length - 1] += lineText;
           } else {
             textParts.push(lineText);
@@ -827,7 +867,7 @@
           const prevText = textParts[textParts.length - 1];
           const lastCh = prevText[prevText.length - 1] || "";
           const firstCh = lineText[0] || "";
-          const cjkJoin = CJK_RUN_RE.test(lastCh) && CJK_RUN_RE.test(firstCh);
+          const cjkJoin = HAS_CJK_CHAR_RE.test(lastCh) && HAS_CJK_CHAR_RE.test(firstCh);
           textParts.push(cjkJoin ? lineText : ` ${lineText}`);
         } else {
           textParts.push(lineText);
@@ -931,6 +971,7 @@
     imageHeight,
     elRect,
     containerEl = null,
+    ocrLines = null,
   ) {
     if (
       !Array.isArray(ocrWords) ||
@@ -983,7 +1024,33 @@
     if (!mappedWords.length) {
       return [];
     }
-    return clusterPdfWordsIntoParagraphs(mappedWords, containerEl);
+    let scaledLines = null;
+    if (Array.isArray(ocrLines) && ocrLines.length) {
+      scaledLines = [];
+      for (const ln of ocrLines) {
+        const text = String(ln?.text || "").trim();
+        const bbox = ln?.bbox;
+        if (!text || !Array.isArray(bbox) || bbox.length < 4) {
+          continue;
+        }
+        const left = elRect.left + (Number(bbox[0]) / imageWidth) * elRect.width;
+        const top = elRect.top + (Number(bbox[1]) / imageHeight) * elRect.height;
+        const right = elRect.left + (Number(bbox[2]) / imageWidth) * elRect.width;
+        const bottom = elRect.top + (Number(bbox[3]) / imageHeight) * elRect.height;
+        if (right - left >= 1 && bottom - top >= 1) {
+          scaledLines.push({
+            text,
+            left,
+            top,
+            right,
+            bottom,
+            width: right - left,
+            height: bottom - top,
+          });
+        }
+      }
+    }
+    return clusterPdfWordsIntoParagraphs(mappedWords, containerEl, scaledLines);
   }
 
   globalThis.__FUSIONPDF_WEB_CORE__ = {
@@ -1984,9 +2051,10 @@
   }
 
   const MIN_OCR_DISPLAY_WIDTH = 120;
-  const MIN_OCR_DISPLAY_HEIGHT = 60;
+  const MIN_OCR_DISPLAY_HEIGHT = 40;
+  const MIN_OCR_DISPLAY_AREA = 7200;
   const MIN_OCR_NATURAL_WIDTH = 80;
-  const MIN_OCR_NATURAL_HEIGHT = 40;
+  const MIN_OCR_NATURAL_HEIGHT = 36;
   const IMAGE_OCR_DWELL_MS = 500;
   const imageOcrCache = new WeakMap();
   const ocrTrackedElements = new Set();
@@ -1994,6 +2062,7 @@
   let pendingImageOcrTarget = null;
   let lastContextTargetEl = null;
   let lastContextClientPos = { x: 0, y: 0 };
+  let lastPointerPos = { x: 0, y: 0, active: false };
 
   function imageCacheIdentity(el) {
     if (!el) {
@@ -2032,6 +2101,7 @@
         record.imageHeight,
         rect,
         el,
+        record.lines,
       );
       for (const entry of entries) {
         if (nextEntries.length >= MAX_VISIBLE_PARAGRAPHS) {
@@ -2058,7 +2128,11 @@
       return false;
     }
     const rect = el.getBoundingClientRect();
-    if (rect.width < MIN_OCR_DISPLAY_WIDTH || rect.height < MIN_OCR_DISPLAY_HEIGHT) {
+    if (
+      rect.width < MIN_OCR_DISPLAY_WIDTH ||
+      rect.height < MIN_OCR_DISPLAY_HEIGHT ||
+      rect.width * rect.height < MIN_OCR_DISPLAY_AREA
+    ) {
       return false;
     }
     if (tag === "IMG") {
@@ -2401,10 +2475,29 @@
         imageWidth: Number(result.image_width) || 1,
         imageHeight: Number(result.image_height) || 1,
         words,
+        lines: Array.isArray(result.lines) ? result.lines : [],
         text: String(result.text || ""),
       });
       ocrTrackedElements.add(el);
-      scheduleViewportScan();
+      if (settings.enabled) {
+        await scanViewportAndRender();
+        if (lastPointerPos.active && !activeTarget) {
+          const immediateHit = hitTestHotzones(
+            lastPointerPos.x,
+            lastPointerPos.y,
+            visibleEntries,
+          );
+          if (immediateHit) {
+            scheduleHoverTranslation(
+              immediateHit,
+              lastPointerPos.x,
+              lastPointerPos.y,
+            );
+          }
+        }
+      } else {
+        scheduleViewportScan();
+      }
       if (showResultToast) {
         showToast(`已识别 ${words.length} 处文字，可悬停翻译`, 2400);
       }
@@ -2677,6 +2770,7 @@
   document.addEventListener(
     "pointermove",
     (event) => {
+      lastPointerPos = { x: event.clientX, y: event.clientY, active: true };
       if (!settings.enabled || (!visibleEntries.length && !settings.imageOcr)) {
         return;
       }
@@ -2758,6 +2852,7 @@
   document.addEventListener(
     "pointerleave",
     () => {
+      lastPointerPos.active = false;
       clearImageOcrDwell();
       if (activeTarget) {
         endHoverInteraction();
@@ -2775,6 +2870,7 @@
   window.addEventListener(
     "scroll",
     () => {
+      lastPointerPos.active = false;
       clearImageOcrDwell();
       if (activeTarget) {
         endHoverInteraction();

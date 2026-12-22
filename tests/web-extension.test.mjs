@@ -265,3 +265,37 @@ test("buildOcrEntriesForRect maps OCR word boxes to viewport hotzones", () => {
   assert.equal(sentHit?.mode, "sentence");
   assert.equal(sentHit?.sentenceText, "Visual abstract.");
 });
+
+test("buildOcrEntriesForRect preserves verbatim OCR lines with CJK particles and hyphenated terms", () => {
+  const core = loadWebCore();
+  const ocrWords = [
+    { text: "FusionPDF", bbox: [20, 20, 100, 44] },
+    { text: "使用", bbox: [104, 20, 140, 44] },
+    { text: "RapidOCR", bbox: [144, 20, 220, 44] },
+    { text: "ONNX", bbox: [236, 20, 285, 44] },
+    { text: "Hy-", bbox: [320, 20, 360, 44] },
+    { text: "MT3-1.8B", bbox: [20, 52, 110, 76] },
+    { text: "模型", bbox: [114, 52, 150, 76] },
+    { text: "生成译文", bbox: [154, 52, 220, 76] },
+  ];
+  const ocrLines = [
+    { text: "FusionPDF使用RapidOCR与ONNX在本地提取，再交由Hy-", bbox: [20, 20, 360, 44] },
+    { text: "MT3-1.8B模型生成译文。", bbox: [20, 52, 230, 76] },
+  ];
+  const entries = core.buildOcrEntriesForRect(
+    ocrWords,
+    400,
+    100,
+    { left: 0, top: 0, right: 400, bottom: 100, width: 400, height: 100 },
+    null,
+    ocrLines,
+  );
+  assert.equal(entries.length, 1);
+  assert.equal(
+    entries[0].text,
+    "FusionPDF使用RapidOCR与ONNX在本地提取，再交由Hy-MT3-1.8B模型生成译文。",
+  );
+  assert.ok(entries[0].text.includes("与"));
+  assert.ok(entries[0].text.includes("在"));
+  assert.ok(entries[0].text.includes("Hy-MT3-1.8B"));
+});

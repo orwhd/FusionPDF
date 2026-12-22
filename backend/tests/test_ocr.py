@@ -39,6 +39,23 @@ def test_rapidocr_extracts_image_text_and_word_boxes() -> None:
         assert 0.0 <= y0 < y1 <= float(result.image_height)
 
 
+def test_rapidocr_edge_padding_preserves_tight_punctuation_line() -> None:
+    png_bytes = _render_test_png(
+        [
+            "See Fig. 2 (e.g. lr=0.01) for pre-trained attention weights;",
+            "linear projections reduce memory overhead.",
+        ],
+        width=600,
+        height=120,
+    )
+    extractor = HybridOcrFallbackExtractor(backend="rapidocr")
+    result = extractor.extract_from_image_bytes(png_bytes)
+
+    assert "Fig" in result.text
+    assert "pre-trained" in result.text
+    assert "projections" in result.text
+
+
 def test_rapidocr_scanned_crop_fallback_recovers_pdf_bbox(tmp_path: Path) -> None:
     png_bytes = _render_test_png(["Scanned figure caption"])
     crop_path = tmp_path / "crop.png"

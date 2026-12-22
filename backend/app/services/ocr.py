@@ -22,6 +22,7 @@ _BULLET_LINE_RE = re.compile(r"^(?:[•●○▪▫‣·*\-–—]|\(?\d{1,3}[.)
 _HYPHEN_WRAP_RE = re.compile(r"[A-Za-z\u00C0-\u024F]-$")
 _LOWER_START_RE = re.compile(r"^[a-z\u00DF-\u024F]")
 _MAX_OCR_IMAGE_SIDE = 2400
+_OCR_EDGE_PADDING = 24
 
 
 @dataclass(frozen=True)
@@ -154,7 +155,7 @@ class HybridOcrFallbackExtractor:
         self,
         image_bytes: bytes,
         crop: Optional[Tuple[float, float, float, float]] = None,
-    ) -> Tuple[bytes, int, int, float, float]:
+    ) -> Tuple[bytes, int, int, float, float, int]:
         try:
             with Image.open(io.BytesIO(image_bytes)) as img:
                 normalized = ImageOps.exif_transpose(img)
@@ -199,9 +200,14 @@ class HybridOcrFallbackExtractor:
                         (new_w, new_h), Image.Resampling.LANCZOS
                     )
 
+                pad_px = _OCR_EDGE_PADDING
+                if pad_px > 0:
+                    pad_color = normalized.getpixel((0, 0))
+                    normalized = ImageOps.expand(normalized, border=pad_px, fill=pad_color)
+
                 buf = io.BytesIO()
                 normalized.save(buf, format="PNG")
-                return buf.getvalue(), crop_w, crop_h, scale_x, scale_y
+                return buf.getvalue(), crop_w, crop_h, scale_x, scale_y, pad_px
         except ApiError:
             raise
         except (UnidentifiedImageError, OSError, ValueError) as exc:
@@ -220,6 +226,7 @@ class HybridOcrFallbackExtractor:
         scale_x: float,
         scale_y: float,
         min_score: float,
+        pad_px: int = 0,
     ) -> Tuple[List[OcrLineBox], List[OcrWordBox]]:
         raw_result, _ = model(png_bytes)
         if not raw_result:
@@ -237,10 +244,10 @@ class HybridOcrFallbackExtractor:
                 continue
             bx0, by0, bx1, by1 = _poly_to_bbox(poly)
             line_bbox = (
-                max(0.0, min(float(out_w), bx0 * scale_x)),
-                max(0.0, min(float(out_h), by0 * scale_y)),
-                max(0.0, min(float(out_w), bx1 * scale_x)),
-                max(0.0, min(float(out_h), by1 * scale_y)),
+                max(0.0, min(float(out_w), (bx0 - pad_px) * scale_x)),
+                max(0.0, min(float(out_h), (by0 - pad_px) * scale_y)),
+                max(0.0, min(float(out_w), (bx1 - pad_px) * scale_x)),
+                max(0.0, min(float(out_h), (by1 - pad_px) * scale_y)),
             )
             if line_bbox[2] - line_bbox[0] < 1.0 or line_bbox[3] - line_bbox[1] < 1.0:
                 continue
@@ -267,6 +274,7 @@ class HybridOcrFallbackExtractor:
         scale_x: float,
         scale_y: float,
         min_score: float,
+        pad_px: int = 0,
     ) -> Tuple[List[OcrLineBox], List[OcrWordBox]]:
         import numpy as np
 
@@ -303,18 +311,18 @@ class HybridOcrFallbackExtractor:
             if idx < len(rec_boxes) and len(rec_boxes[idx]) == 4:
                 px0, py0, px1, py1 = (float(v) for v in rec_boxes[idx])
                 line_bbox = (
-                    max(0.0, min(float(out_w), px0 * scale_x)),
-                    max(0.0, min(float(out_h), py0 * scale_y)),
-                    max(0.0, min(float(out_w), px1 * scale_x)),
-                    max(0.0, min(float(out_h), py1 * scale_y)),
+                    max(0.0, min(float(out_w), (px0 - pad_px) * scale_x)),
+                    max(0.0, min(float(out_h), (py0 - pad_px) * scale_y)),
+                    max(0.0, min(float(out_w), (px1 - pad_px) * scale_x)),
+                    max(0.0, min(float(out_h), (py1 - pad_px) * scale_y)),
                 )
             elif idx < len(dt_polys) and dt_polys[idx]:
                 bx0, by0, bx1, by1 = _poly_to_bbox(dt_polys[idx])
                 line_bbox = (
-                    max(0.0, min(float(out_w), bx0 * scale_x)),
-                    max(0.0, min(float(out_h), by0 * scale_y)),
-                    max(0.0, min(float(out_w), bx1 * scale_x)),
-                    max(0.0, min(float(out_h), by1 * scale_y)),
+                    max(0.0, min(float(out_w), (bx0 - pad_px) * scale_x)),
+                    max(0.0, min(float(out_h), (by0 - pad_px) * scale_y)),
+                    max(0.0, min(float(out_w), (bx1 - pad_px) * scale_x)),
+                    max(0.0, min(float(out_h), (by1 - pad_px) * scale_y)),
                 )
 
             if line_bbox is None:
@@ -343,7 +351,7 @@ class HybridOcrFallbackExtractor:
         if not image_bytes:
             raise ApiError(ErrorCode.INVALID_REQUEST, "Image payload is empty.")
 
-        png_bytes, out_w, out_h, scale_x, scale_y = self._prepare_image(
+        png_bytes, out_w, out_h, scale_x, scale_y, pad_px = self._prepare_image(
             image_bytes, crop=crop
         )
 
@@ -357,11 +365,11 @@ class HybridOcrFallbackExtractor:
 
             if engine_name == "rapidocr":
                 lines, words = self._run_rapidocr_on_png(
-                    model, png_bytes, out_w, out_h, scale_x, scale_y, min_score
+                    model, png_bytes, out_w, out_h, scale_x, scale_y, min_score, pad_px
                 )
             else:
                 lines, words = self._run_paddleocr_on_png(
-                    model, png_bytes, out_w, out_h, scale_x, scale_y, min_score
+                    model, png_bytes, out_w, out_h, scale_x, scale_y, min_score, pad_px
                 )
 
         joined = reflow_ocr_lines("\n".join(ln.text for ln in lines))
