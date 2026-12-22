@@ -6,8 +6,8 @@ const manifest = JSON.parse(
   readFileSync(new URL("../manifest.json", import.meta.url), "utf8"),
 );
 
-test("manifest uses only the narrow context menu permission", () => {
-  assert.deepEqual(manifest.permissions, ["storage", "contextMenus"]);
+test("manifest uses only narrow storage, contextMenus, and activeTab permissions", () => {
+  assert.deepEqual(manifest.permissions, ["storage", "contextMenus", "activeTab"]);
   assert.equal(manifest.host_permissions.includes("<all_urls>"), false);
   assert.equal(manifest.permissions.includes("tabs"), false);
   assert.equal(manifest.permissions.includes("webRequest"), false);

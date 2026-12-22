@@ -1,12 +1,14 @@
 const STORAGE_KEYS = {
   enabled: "fusionpdf.webEnabled",
   showHotzones: "fusionpdf.webShowHotzones",
+  imageOcr: "fusionpdf.webImageOcr",
   targetLanguage: "fusionpdf.selectedLanguage",
   fontSize: "fusionpdf.translationFontSize",
 };
 
 const webEnabledSwitch = document.querySelector("#webEnabledSwitch");
 const showHotzonesSwitch = document.querySelector("#showHotzonesSwitch");
+const imageOcrSwitch = document.querySelector("#imageOcrSwitch");
 const targetLanguageSelect = document.querySelector("#targetLanguageSelect");
 const fontSizeSelect = document.querySelector("#fontSizeSelect");
 const backendStatus = document.querySelector("#backendStatus");
@@ -22,6 +24,10 @@ async function loadState() {
     showHotzonesSwitch.checked =
       stored[STORAGE_KEYS.showHotzones] !== undefined
         ? Boolean(stored[STORAGE_KEYS.showHotzones])
+        : true;
+    imageOcrSwitch.checked =
+      stored[STORAGE_KEYS.imageOcr] !== undefined
+        ? Boolean(stored[STORAGE_KEYS.imageOcr])
         : true;
     targetLanguageSelect.value =
       stored[STORAGE_KEYS.targetLanguage] || "Simplified Chinese";
@@ -58,6 +64,12 @@ webEnabledSwitch.addEventListener("change", async () => {
 showHotzonesSwitch.addEventListener("change", async () => {
   await chrome.storage.local.set({
     [STORAGE_KEYS.showHotzones]: showHotzonesSwitch.checked,
+  });
+});
+
+imageOcrSwitch.addEventListener("change", async () => {
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.imageOcr]: imageOcrSwitch.checked,
   });
 });
 

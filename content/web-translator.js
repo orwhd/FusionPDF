@@ -14,6 +14,7 @@
   const STORAGE_KEYS = {
     enabled: "fusionpdf.webEnabled",
     showHotzones: "fusionpdf.webShowHotzones",
+    imageOcr: "fusionpdf.webImageOcr",
     targetLanguage: "fusionpdf.selectedLanguage",
     fontSize: "fusionpdf.translationFontSize",
     apiBaseUrl: "fusionpdf.webApiBaseUrl",
@@ -22,6 +23,7 @@
   const DEFAULT_SETTINGS = {
     enabled: true,
     showHotzones: true,
+    imageOcr: true,
     targetLanguage: "Simplified Chinese",
     fontSize: 12,
     apiBaseUrl: "http://127.0.0.1:18100/api/v2",
@@ -923,12 +925,74 @@
     );
   }
 
+  function buildOcrEntriesForRect(
+    ocrWords,
+    imageWidth,
+    imageHeight,
+    elRect,
+    containerEl = null,
+  ) {
+    if (
+      !Array.isArray(ocrWords) ||
+      !ocrWords.length ||
+      !(imageWidth > 0) ||
+      !(imageHeight > 0) ||
+      !elRect ||
+      !(elRect.width > 0) ||
+      !(elRect.height > 0)
+    ) {
+      return [];
+    }
+
+    const mappedWords = [];
+    for (const item of ocrWords) {
+      const text = String(item?.text || "").trim();
+      const bbox = item?.bbox;
+      if (!text || !Array.isArray(bbox) || bbox.length < 4) {
+        continue;
+      }
+      const x0 = Number(bbox[0]);
+      const y0 = Number(bbox[1]);
+      const x1 = Number(bbox[2]);
+      const y1 = Number(bbox[3]);
+      if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) {
+        continue;
+      }
+      const left = elRect.left + (x0 / imageWidth) * elRect.width;
+      const top = elRect.top + (y0 / imageHeight) * elRect.height;
+      const right = elRect.left + (x1 / imageWidth) * elRect.width;
+      const bottom = elRect.top + (y1 / imageHeight) * elRect.height;
+      const width = right - left;
+      const height = bottom - top;
+      if (width < 1 || height < 1) {
+        continue;
+      }
+      mappedWords.push({
+        word: text,
+        left,
+        top,
+        right,
+        bottom,
+        width,
+        height,
+        hadTrailingSpace: true,
+        trailingHyphen: false,
+      });
+    }
+
+    if (!mappedWords.length) {
+      return [];
+    }
+    return clusterPdfWordsIntoParagraphs(mappedWords, containerEl);
+  }
+
   globalThis.__FUSIONPDF_WEB_CORE__ = {
     tokenizeTextSegment,
     splitSentencesWithSpans,
     annotateEntrySentences,
     computeLineBands,
     clusterPdfWordsIntoParagraphs,
+    buildOcrEntriesForRect,
     hitTestHotzones,
     isWithinStickyMargin,
     WORD_HOVER_DWELL_MS,
@@ -1329,6 +1393,10 @@
             stored[STORAGE_KEYS.showHotzones] !== undefined
               ? Boolean(stored[STORAGE_KEYS.showHotzones])
               : DEFAULT_SETTINGS.showHotzones,
+          imageOcr:
+            stored[STORAGE_KEYS.imageOcr] !== undefined
+              ? Boolean(stored[STORAGE_KEYS.imageOcr])
+              : DEFAULT_SETTINGS.imageOcr,
           targetLanguage:
             stored[STORAGE_KEYS.targetLanguage] || DEFAULT_SETTINGS.targetLanguage,
           fontSize:
@@ -1837,6 +1905,7 @@
         .join(" ")
         .slice(0, 420);
 
+      appendCachedOcrEntries(nextEntries, fragment, paraSvg);
       visibleEntries = nextEntries;
       hotzoneLayer.replaceChildren(fragment);
       return;
@@ -1909,8 +1978,154 @@
     if (myRevision !== scanRevision) {
       return;
     }
+    appendCachedOcrEntries(nextEntries, fragment, paraSvg);
     visibleEntries = nextEntries;
     hotzoneLayer.replaceChildren(fragment);
+  }
+
+  const MIN_OCR_DISPLAY_WIDTH = 120;
+  const MIN_OCR_DISPLAY_HEIGHT = 60;
+  const MIN_OCR_NATURAL_WIDTH = 80;
+  const MIN_OCR_NATURAL_HEIGHT = 40;
+  const IMAGE_OCR_DWELL_MS = 500;
+  const imageOcrCache = new WeakMap();
+  const ocrTrackedElements = new Set();
+  let imageOcrDwellTimer = null;
+  let pendingImageOcrTarget = null;
+  let lastContextTargetEl = null;
+  let lastContextClientPos = { x: 0, y: 0 };
+
+  function imageCacheIdentity(el) {
+    if (!el) {
+      return "";
+    }
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag === "IMG") {
+      return `img:${el.currentSrc || el.src || ""}:${el.naturalWidth}x${el.naturalHeight}`;
+    }
+    if (tag === "CANVAS") {
+      return `canvas:${el.width}x${el.height}`;
+    }
+    return tag;
+  }
+
+  function appendCachedOcrEntries(nextEntries, fragment, paraSvg) {
+    for (const el of Array.from(ocrTrackedElements)) {
+      if (!el?.isConnected) {
+        ocrTrackedElements.delete(el);
+        continue;
+      }
+      const record = imageOcrCache.get(el);
+      if (!record || record.status !== "done" || !record.words?.length) {
+        continue;
+      }
+      if (!isElementInViewport(el)) {
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 16 || rect.height < 16) {
+        continue;
+      }
+      const entries = buildOcrEntriesForRect(
+        record.words,
+        record.imageWidth,
+        record.imageHeight,
+        rect,
+        el,
+      );
+      for (const entry of entries) {
+        if (nextEntries.length >= MAX_VISIBLE_PARAGRAPHS) {
+          return;
+        }
+        nextEntries.push(entry);
+        appendEntryOverlay(fragment, paraSvg, entry);
+      }
+    }
+  }
+
+  function isOcrEligibleElement(el) {
+    if (!el || typeof el.tagName !== "string") {
+      return false;
+    }
+    if (el.closest?.("[data-fusionpdf-overlay='true']")) {
+      return false;
+    }
+    const tag = el.tagName.toUpperCase();
+    if (tag !== "IMG" && tag !== "CANVAS") {
+      return false;
+    }
+    if (!isElementInViewport(el)) {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width < MIN_OCR_DISPLAY_WIDTH || rect.height < MIN_OCR_DISPLAY_HEIGHT) {
+      return false;
+    }
+    if (tag === "IMG") {
+      if (
+        !el.complete ||
+        !(el.naturalWidth >= MIN_OCR_NATURAL_WIDTH) ||
+        !(el.naturalHeight >= MIN_OCR_NATURAL_HEIGHT)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function findOcrCandidateAtPoint(x, y) {
+    if (typeof document.elementsFromPoint !== "function") {
+      return null;
+    }
+    const stack = document.elementsFromPoint(x, y);
+    for (const el of stack) {
+      if (isOcrEligibleElement(el)) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function extractImagePayloadForOcr(el) {
+    const tag = String(el?.tagName || "").toUpperCase();
+    if (tag === "CANVAS") {
+      try {
+        return { image_base64: el.toDataURL("image/png") };
+      } catch {
+        return null;
+      }
+    }
+    if (tag === "IMG") {
+      try {
+        const natW = el.naturalWidth || 0;
+        const natH = el.naturalHeight || 0;
+        if (natW > 0 && natH > 0) {
+          const maxSide = Math.max(natW, natH);
+          const scale = maxSide > 2000 ? 2000 / maxSide : 1;
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(2, Math.round(natW * scale));
+          canvas.height = Math.max(2, Math.round(natH * scale));
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+            return { image_base64: canvas.toDataURL("image/png") };
+          }
+        }
+      } catch {
+        // Cross-origin tainted canvas: fall back to public image_url below.
+      }
+      const src = String(el.currentSrc || el.src || "").trim();
+      if (/^https?:\/\//i.test(src)) {
+        return { image_url: src };
+      }
+    }
+    return null;
+  }
+
+  function clearImageOcrDwell() {
+    window.clearTimeout(imageOcrDwellTimer);
+    imageOcrDwellTimer = null;
+    pendingImageOcrTarget = null;
   }
 
   function scheduleViewportScan() {
@@ -2022,7 +2237,7 @@
       pendingPortRequests.delete(msg.requestId);
       window.clearTimeout(pending.timeoutId);
       if (msg.ok) {
-        pending.resolve(msg.text);
+        pending.resolve(msg.ocr !== undefined ? msg.ocr : msg.text);
       } else {
         const err = new Error(msg.message || "Translation failed.");
         err.code = msg.code || "internal_error";
@@ -2065,7 +2280,7 @@
     activeRequestId = "";
   }
 
-  function sendViaServiceWorkerPort(payload, requestId) {
+  function sendViaServiceWorkerPort(payload, requestId, messageType = "TRANSLATE", timeoutMs = REQUEST_TIMEOUT_MS) {
     const port = ensureServiceWorkerPort();
     return new Promise((resolve, reject) => {
       const timeoutId = window.setTimeout(() => {
@@ -2078,14 +2293,16 @@
         } catch {
           // Ignore disconnected port.
         }
-        const err = new Error("Translation timed out.");
+        const err = new Error(
+          messageType === "OCR" ? "Image OCR timed out." : "Translation timed out.",
+        );
         err.code = "provider_timeout";
         reject(err);
-      }, REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
 
       pendingPortRequests.set(requestId, { resolve, reject, timeoutId });
       try {
-        port.postMessage({ type: "TRANSLATE", requestId, payload });
+        port.postMessage({ type: messageType, requestId, payload });
       } catch (err) {
         pendingPortRequests.delete(requestId);
         window.clearTimeout(timeoutId);
@@ -2095,6 +2312,112 @@
         reject(disconnectErr);
       }
     });
+  }
+
+  async function requestWebOcr(payload) {
+    if (isExtensionContextInvalidated()) {
+      const err = new Error("FusionPDF 扩展已更新，请刷新当前网页。");
+      err.code = "extension_reloaded";
+      throw err;
+    }
+
+    const reqId = `ocr-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    if (isExtensionRuntime()) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          return await sendViaServiceWorkerPort(payload, reqId, "OCR", 30000);
+        } catch (err) {
+          if (
+            err?.code === "port_disconnected" &&
+            attempt === 0 &&
+            isExtensionRuntime()
+          ) {
+            swPort = null;
+            continue;
+          }
+          if (isExtensionContextInvalidated()) {
+            const reloadErr = new Error("FusionPDF 扩展已更新，请刷新当前网页。");
+            reloadErr.code = "extension_reloaded";
+            throw reloadErr;
+          }
+          throw err;
+        }
+      }
+    }
+
+    const base = String(settings.apiBaseUrl || DEFAULT_SETTINGS.apiBaseUrl).replace(
+      /\/+$/,
+      "",
+    );
+    const response = await fetch(`${base}/web/ocr`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const apiErr = new Error(
+        data?.error?.message || `Image OCR failed (HTTP ${response.status}).`,
+      );
+      apiErr.code = data?.error?.code || "internal_error";
+      throw apiErr;
+    }
+    return data;
+  }
+
+  async function runImageOcrForElement(
+    el,
+    payload,
+    { force = false, showResultToast = false } = {},
+  ) {
+    if (!el || !el.isConnected || !payload) {
+      return;
+    }
+    const key = imageCacheIdentity(el);
+    const existing = imageOcrCache.get(el);
+    if (!force && existing && existing.key === key) {
+      if (existing.status === "pending" || existing.status === "done" || existing.status === "empty") {
+        return;
+      }
+    }
+
+    imageOcrCache.set(el, { status: "pending", key });
+    try {
+      const result = await requestWebOcr(payload);
+      if (!el.isConnected) {
+        return;
+      }
+      const words = Array.isArray(result?.words) ? result.words : [];
+      if (!words.length) {
+        imageOcrCache.set(el, { status: "empty", key });
+        if (showResultToast) {
+          showToast("未在图片中识别到文字", 2200);
+        }
+        return;
+      }
+      imageOcrCache.set(el, {
+        status: "done",
+        key,
+        imageWidth: Number(result.image_width) || 1,
+        imageHeight: Number(result.image_height) || 1,
+        words,
+        text: String(result.text || ""),
+      });
+      ocrTrackedElements.add(el);
+      scheduleViewportScan();
+      if (showResultToast) {
+        showToast(`已识别 ${words.length} 处文字，可悬停翻译`, 2400);
+      }
+    } catch (err) {
+      imageOcrCache.set(el, { status: "error", key });
+      if (showResultToast) {
+        if (err?.code === "backend_unreachable") {
+          showToast("FusionPDF 本地后端未启动（127.0.0.1:18100）", 3000);
+        } else {
+          showToast(err?.message || "图片 OCR 识别失败", 2800);
+        }
+      }
+    }
   }
 
   async function requestWebTranslation(payload, requestId) {
@@ -2343,12 +2666,22 @@
 
   // --- Event Listeners (Passive & Non-Blocking) ---
   document.addEventListener(
+    "contextmenu",
+    (event) => {
+      lastContextTargetEl = event.target instanceof Element ? event.target : null;
+      lastContextClientPos = { x: event.clientX, y: event.clientY };
+    },
+    { passive: true, capture: true },
+  );
+
+  document.addEventListener(
     "pointermove",
     (event) => {
-      if (!settings.enabled || !visibleEntries.length) {
+      if (!settings.enabled || (!visibleEntries.length && !settings.imageOcr)) {
         return;
       }
       if (event.buttons !== 0) {
+        clearImageOcrDwell();
         if (activeTarget) {
           endHoverInteraction();
         }
@@ -2357,6 +2690,36 @@
 
       const hit = hitTestHotzones(event.clientX, event.clientY, visibleEntries);
       if (!hit) {
+        if (settings.imageOcr) {
+          const imgCandidate = findOcrCandidateAtPoint(event.clientX, event.clientY);
+          if (imgCandidate) {
+            const candidateKey = imageCacheIdentity(imgCandidate);
+            const cached = imageOcrCache.get(imgCandidate);
+            if (!cached || cached.key !== candidateKey || cached.status === "error") {
+              if (pendingImageOcrTarget !== imgCandidate) {
+                clearImageOcrDwell();
+                pendingImageOcrTarget = imgCandidate;
+                imageOcrDwellTimer = window.setTimeout(() => {
+                  const target = pendingImageOcrTarget;
+                  imageOcrDwellTimer = null;
+                  pendingImageOcrTarget = null;
+                  if (!target || !settings.enabled || !settings.imageOcr) {
+                    return;
+                  }
+                  const payload = extractImagePayloadForOcr(target);
+                  if (payload) {
+                    void runImageOcrForElement(target, payload);
+                  }
+                }, IMAGE_OCR_DWELL_MS);
+              }
+            }
+          } else {
+            clearImageOcrDwell();
+          }
+        } else {
+          clearImageOcrDwell();
+        }
+
         if (activeTarget) {
           const isTranslationEngaged =
             rootEl.dataset.state === "loading" || rootEl.dataset.state === "done";
@@ -2380,6 +2743,7 @@
         return;
       }
 
+      clearImageOcrDwell();
       window.clearTimeout(exitTimer);
       const nextKey = targetIdentityKey(hit);
       if (nextKey === activeTargetKey) {
@@ -2394,6 +2758,7 @@
   document.addEventListener(
     "pointerleave",
     () => {
+      clearImageOcrDwell();
       if (activeTarget) {
         endHoverInteraction();
       }
@@ -2410,6 +2775,7 @@
   window.addEventListener(
     "scroll",
     () => {
+      clearImageOcrDwell();
       if (activeTarget) {
         endHoverInteraction();
       }
@@ -2468,6 +2834,9 @@
       if (STORAGE_KEYS.showHotzones in changes) {
         settings.showHotzones = Boolean(changes[STORAGE_KEYS.showHotzones].newValue);
       }
+      if (STORAGE_KEYS.imageOcr in changes) {
+        settings.imageOcr = Boolean(changes[STORAGE_KEYS.imageOcr].newValue);
+      }
       if (STORAGE_KEYS.targetLanguage in changes) {
         settings.targetLanguage =
           changes[STORAGE_KEYS.targetLanguage].newValue ||
@@ -2499,6 +2868,70 @@
       }
       if (message?.type === "FUSIONPDF_RESCAN") {
         scheduleViewportScan();
+        sendResponse({ ok: true });
+        return false;
+      }
+      if (message?.type === "FUSIONPDF_OCR_CONTEXT_TARGET") {
+        let targetEl = null;
+        if (lastContextTargetEl?.isConnected) {
+          const tag = String(lastContextTargetEl.tagName || "").toUpperCase();
+          if (tag === "IMG" || tag === "CANVAS") {
+            targetEl = lastContextTargetEl;
+          }
+        }
+        if (!targetEl && message.srcUrl) {
+          const imgs = document.querySelectorAll("img");
+          for (const img of imgs) {
+            if (img.currentSrc === message.srcUrl || img.src === message.srcUrl) {
+              targetEl = img;
+              break;
+            }
+          }
+        }
+        if (!targetEl) {
+          targetEl = findOcrCandidateAtPoint(
+            lastContextClientPos.x,
+            lastContextClientPos.y,
+          );
+        }
+        if (!targetEl) {
+          showToast("请右键点击网页上的图片后再执行 OCR", 2400);
+          sendResponse({ ok: false });
+          return false;
+        }
+        let payload = null;
+        if (window === window.top && message.screenshotDataUrl) {
+          const rect = targetEl.getBoundingClientRect();
+          const dpr = window.devicePixelRatio || 1;
+          const vx = Math.max(0, rect.left);
+          const vy = Math.max(0, rect.top);
+          const vw = Math.max(0, Math.min(window.innerWidth, rect.right) - vx);
+          const vh = Math.max(0, Math.min(window.innerHeight, rect.bottom) - vy);
+          if (vw >= 8 && vh >= 8) {
+            payload = {
+              image_base64: message.screenshotDataUrl,
+              crop: {
+                x: vx * dpr,
+                y: vy * dpr,
+                width: vw * dpr,
+                height: vh * dpr,
+              },
+            };
+          }
+        }
+        if (!payload) {
+          payload = extractImagePayloadForOcr(targetEl);
+        }
+        if (!payload) {
+          showToast("无法获取该图片的图像数据", 2400);
+          sendResponse({ ok: false });
+          return false;
+        }
+        showToast("正在识别图片文字…", 1800);
+        void runImageOcrForElement(targetEl, payload, {
+          force: true,
+          showResultToast: true,
+        });
         sendResponse({ ok: true });
         return false;
       }

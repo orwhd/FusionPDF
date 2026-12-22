@@ -18,6 +18,7 @@ from app.services import Services
 from app.services.cleanup import cleanup_loop
 from app.services.documents import DocumentStore
 from app.services.layout import PaddleLayoutService
+from app.services.ocr import HybridOcrFallbackExtractor
 from app.services.translation import TranslationService
 
 
@@ -61,10 +62,26 @@ def create_app(
 ) -> FastAPI:
     app_settings = settings or Settings.from_env()
     documents = DocumentStore(app_settings)
+    ocr_service: Optional[HybridOcrFallbackExtractor] = None
+    if translation_service is None:
+        ocr_service = HybridOcrFallbackExtractor(
+            device=app_settings.layout_device,
+            backend=app_settings.ocr_backend,
+        )
+        resolved_translation = TranslationService(
+            app_settings, documents, fallback_extractor=ocr_service
+        )
+    else:
+        resolved_translation = translation_service
+        scheduler = getattr(resolved_translation, "scheduler", None)
+        maybe_ocr = getattr(scheduler, "fallback_extractor", None)
+        if isinstance(maybe_ocr, HybridOcrFallbackExtractor):
+            ocr_service = maybe_ocr
     services = Services(
         documents=documents,
         layout=layout_service or PaddleLayoutService(app_settings),
-        translation=translation_service or TranslationService(app_settings, documents),
+        translation=resolved_translation,
+        ocr=ocr_service,
     )
 
     @asynccontextmanager

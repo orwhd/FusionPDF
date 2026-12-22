@@ -3,10 +3,13 @@ const DEFAULT_API_V1_BASE = "http://127.0.0.1:18100/api/v1";
 const OPEN_READER_MENU_ID = "open-fusionpdf";
 const TOGGLE_WEB_MENU_ID = "toggle-web-translation";
 const TOGGLE_HOTZONES_MENU_ID = "toggle-web-hotzones";
+const TOGGLE_IMAGE_OCR_MENU_ID = "toggle-web-image-ocr";
+const OCR_IMAGE_MENU_ID = "ocr-web-image";
 
 const STORAGE_DEFAULTS = {
   "fusionpdf.webEnabled": true,
   "fusionpdf.webShowHotzones": true,
+  "fusionpdf.webImageOcr": true,
   "fusionpdf.selectedLanguage": "Simplified Chinese",
   "fusionpdf.translationFontSize": 12,
 };
@@ -74,9 +77,25 @@ async function updateActionBadge(enabled) {
   }
 }
 
-async function ensureContextMenus({ webEnabled = true, showHotzones = true } = {}) {
+async function ensureContextMenus({
+  webEnabled = true,
+  showHotzones = true,
+  imageOcrEnabled = true,
+} = {}) {
   await new Promise((resolve) => {
     chrome.contextMenus.removeAll(() => {
+      chrome.contextMenus.create({
+        id: OCR_IMAGE_MENU_ID,
+        title: "识别图片文字 (OCR)",
+        contexts: ["image", "page"],
+      });
+      chrome.contextMenus.create({
+        id: TOGGLE_IMAGE_OCR_MENU_ID,
+        type: "checkbox",
+        checked: Boolean(imageOcrEnabled),
+        title: "图片自动 OCR 识别",
+        contexts: ["action", "page"],
+      });
       chrome.contextMenus.create({
         id: TOGGLE_HOTZONES_MENU_ID,
         type: "checkbox",
@@ -148,8 +167,12 @@ chrome.runtime.onInstalled.addListener(async () => {
       existing["fusionpdf.webShowHotzones"] !== undefined
         ? Boolean(existing["fusionpdf.webShowHotzones"])
         : STORAGE_DEFAULTS["fusionpdf.webShowHotzones"];
+    const imageOcrEnabled =
+      existing["fusionpdf.webImageOcr"] !== undefined
+        ? Boolean(existing["fusionpdf.webImageOcr"])
+        : STORAGE_DEFAULTS["fusionpdf.webImageOcr"];
     await updateActionBadge(enabled);
-    await ensureContextMenus({ webEnabled: enabled, showHotzones });
+    await ensureContextMenus({ webEnabled: enabled, showHotzones, imageOcrEnabled });
   } catch (err) {
     console.error("FusionPDF install setup failed:", err);
   }
@@ -160,6 +183,7 @@ chrome.runtime.onStartup.addListener(async () => {
     const stored = await chrome.storage.local.get([
       "fusionpdf.webEnabled",
       "fusionpdf.webShowHotzones",
+      "fusionpdf.webImageOcr",
     ]);
     const enabled =
       stored["fusionpdf.webEnabled"] !== undefined
@@ -169,8 +193,12 @@ chrome.runtime.onStartup.addListener(async () => {
       stored["fusionpdf.webShowHotzones"] !== undefined
         ? Boolean(stored["fusionpdf.webShowHotzones"])
         : STORAGE_DEFAULTS["fusionpdf.webShowHotzones"];
+    const imageOcrEnabled =
+      stored["fusionpdf.webImageOcr"] !== undefined
+        ? Boolean(stored["fusionpdf.webImageOcr"])
+        : STORAGE_DEFAULTS["fusionpdf.webImageOcr"];
     await updateActionBadge(enabled);
-    await ensureContextMenus({ webEnabled: enabled, showHotzones });
+    await ensureContextMenus({ webEnabled: enabled, showHotzones, imageOcrEnabled });
   } catch (err) {
     console.error("FusionPDF startup sync failed:", err);
   }
@@ -189,12 +217,61 @@ chrome.storage.onChanged.addListener(async (changes, areaName) => {
     const showHotzones = Boolean(changes["fusionpdf.webShowHotzones"].newValue);
     await syncMenuCheckbox(TOGGLE_HOTZONES_MENU_ID, showHotzones);
   }
+  if ("fusionpdf.webImageOcr" in changes) {
+    const imageOcrEnabled = Boolean(changes["fusionpdf.webImageOcr"].newValue);
+    await syncMenuCheckbox(TOGGLE_IMAGE_OCR_MENU_ID, imageOcrEnabled);
+  }
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
     if (info.menuItemId === OPEN_READER_MENU_ID) {
       await openReaderTab();
+      return;
+    }
+    if (info.menuItemId === OCR_IMAGE_MENU_ID) {
+      if (tab?.id === undefined) {
+        return;
+      }
+      let screenshotDataUrl = "";
+      try {
+        screenshotDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+          format: "png",
+        });
+      } catch {
+        await notifyTabToast(tab.id, "无法截取当前页面图像（受保护页面或权限受限）");
+        return;
+      }
+      const msg = {
+        type: "FUSIONPDF_OCR_CONTEXT_TARGET",
+        srcUrl: info.srcUrl || "",
+        screenshotDataUrl,
+      };
+      try {
+        if (typeof info.frameId === "number") {
+          await chrome.tabs.sendMessage(tab.id, msg, { frameId: info.frameId });
+        } else {
+          await chrome.tabs.sendMessage(tab.id, msg);
+        }
+      } catch {
+        await notifyTabToast(tab.id, "当前页面未加载 FusionPDF 翻译脚本，请刷新页面后重试");
+      }
+      return;
+    }
+    if (info.menuItemId === TOGGLE_IMAGE_OCR_MENU_ID) {
+      const stored = await chrome.storage.local.get("fusionpdf.webImageOcr");
+      const current =
+        stored["fusionpdf.webImageOcr"] !== undefined
+          ? Boolean(stored["fusionpdf.webImageOcr"])
+          : true;
+      const next =
+        typeof info.checked === "boolean" ? info.checked : !current;
+      await chrome.storage.local.set({ "fusionpdf.webImageOcr": next });
+      await syncMenuCheckbox(TOGGLE_IMAGE_OCR_MENU_ID, next);
+      await notifyTabToast(
+        tab?.id,
+        next ? "FusionPDF 图片自动 OCR 已开启" : "FusionPDF 图片自动 OCR 已关闭",
+      );
       return;
     }
     if (info.menuItemId === TOGGLE_HOTZONES_MENU_ID) {
@@ -282,10 +359,11 @@ chrome.runtime.onConnect.addListener((port) => {
       return;
     }
 
-    if (msg.type !== "TRANSLATE") {
+    if (msg.type !== "TRANSLATE" && msg.type !== "OCR") {
       return;
     }
 
+    const isOcrRequest = msg.type === "OCR";
     const requestId = msg.requestId;
     const controller = new AbortController();
     controllers.set(requestId, controller);
@@ -293,11 +371,12 @@ chrome.runtime.onConnect.addListener((port) => {
     const timeoutId = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, 20000);
+    }, isOcrRequest ? 30000 : 20000);
 
     try {
       const v2Base = await resolveApiV2Base();
-      const response = await fetch(`${v2Base}/web/translations`, {
+      const endpoint = isOcrRequest ? `${v2Base}/web/ocr` : `${v2Base}/web/translations`;
+      const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(msg.payload),
@@ -310,15 +389,24 @@ chrome.runtime.onConnect.addListener((port) => {
           ok: false,
           code: data?.error?.code || "internal_error",
           message:
-            data?.error?.message || `Translation failed (HTTP ${response.status}).`,
+            data?.error?.message ||
+            `${isOcrRequest ? "OCR" : "Translation"} failed (HTTP ${response.status}).`,
         });
         return;
       }
-      port.postMessage({
-        requestId,
-        ok: true,
-        text: data?.text || "",
-      });
+      if (isOcrRequest) {
+        port.postMessage({
+          requestId,
+          ok: true,
+          ocr: data,
+        });
+      } else {
+        port.postMessage({
+          requestId,
+          ok: true,
+          text: data?.text || "",
+        });
+      }
     } catch (err) {
       if (timedOut) {
         try {

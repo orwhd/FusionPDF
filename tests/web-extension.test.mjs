@@ -223,10 +223,45 @@ test("website overlay uses 50% opacity blue hotzones, hug-text bubble, larger he
   assert.match(contentSource, /\[data-block-kind="heading"\]/);
   assert.doesNotMatch(contentSource, /\$\{.*word.*\}\s*→/);
   assert.match(backgroundSource, /\/web\/translations/);
+  assert.match(backgroundSource, /\/web\/ocr/);
+  assert.match(backgroundSource, /ocr-web-image/);
+  assert.match(backgroundSource, /toggle-web-image-ocr/);
+  assert.match(backgroundSource, /captureVisibleTab/);
   assert.match(backgroundSource, /fusionpdf-web-translate/);
   assert.match(backgroundSource, /toggle-web-hotzones/);
   assert.match(backgroundSource, /type:\s*"checkbox"/);
   assert.match(backgroundSource, /fusionpdf\.webShowHotzones/);
+  assert.match(backgroundSource, /fusionpdf\.webImageOcr/);
+  assert.match(popupHtml, /id="imageOcrSwitch"/);
   assert.doesNotMatch(popupHtml, /<script(?![^>]*\bsrc=)/i);
   assert.doesNotMatch(popupHtml, /\son[a-z]+=/i);
+});
+
+test("buildOcrEntriesForRect maps OCR word boxes to viewport hotzones", () => {
+  const core = loadWebCore();
+  const ocrWords = [
+    { text: "Visual", bbox: [40, 40, 120, 70] },
+    { text: "abstract.", bbox: [130, 40, 240, 70] },
+    { text: "Second", bbox: [40, 90, 130, 120] },
+    { text: "line.", bbox: [140, 90, 200, 120] },
+  ];
+  const entries = core.buildOcrEntriesForRect(
+    ocrWords,
+    400,
+    200,
+    { left: 100, top: 200, right: 300, bottom: 300, width: 200, height: 100 },
+  );
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].text, "Visual abstract. Second line.");
+  assert.equal(entries[0].words.length, 4);
+
+  // First word "Visual" mapped to x=[120..160], y=[220..235]
+  const wordHit = core.hitTestHotzones(140, 227, entries);
+  assert.equal(wordHit?.mode, "word");
+  assert.equal(wordHit?.word, "Visual");
+
+  // Under-word strip between line 1 (235) and line 2 (245) -> sentence mode
+  const sentHit = core.hitTestHotzones(140, 240, entries);
+  assert.equal(sentHit?.mode, "sentence");
+  assert.equal(sentHit?.sentenceText, "Visual abstract.");
 });
